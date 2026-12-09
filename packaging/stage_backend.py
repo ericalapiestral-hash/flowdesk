@@ -96,7 +96,7 @@ def stage(cache):
         for name in ("NotoSansCJKkr-Regular.otf", "NotoSansCJK-LICENSE.txt"):
             shutil.copy2(get_artifact(cache, name), tools)
         shutil.copy2(ROOT / "packaging" / "THIRD-PARTY.txt", tools)
-        for file in ("app.py", "trading.py", "studio.py", "kis.py", "youtube.py", "secrets_store.py"):
+        for file in ("app.py", "trading.py", "studio.py", "kis.py", "youtube.py", "secrets_store.py", "shorts.py"):
             shutil.copy2(ROOT / file, app)
         shutil.copytree(ROOT / "web", app / "web")
         if DEST.exists():

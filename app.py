@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from kis import BrokerAutomation, KisRejected, KisUnavailable
 from secrets_store import SecretStore
+from shorts import ShortsAutomation
 from studio import FORMATS, TOPICS, make_draft, render_video
 from trading import DEMO_SYMBOL, demo_prices, parse_prices, simulate
 from youtube import YoutubeConnection, finish_upload, legacy_credentials, start_upload
@@ -88,6 +89,7 @@ class Workspace:
         self.secrets = SecretStore(data_dir)
         self.youtube = YoutubeConnection(self.secrets)
         self.broker = BrokerAutomation(self, self.secrets, seoul_now)
+        self.shorts = ShortsAutomation(self, seoul_now)
         retry = []
         uploads = []
         for video in self.state["videos"]:
@@ -152,6 +154,7 @@ class Workspace:
             data["youtubeConnection"] = connection = self.youtube.public_state()
             data["youtubeConfigured"] = bool(connection["channel"] or legacy_credentials())
             data["broker"] = self.broker.snapshot()
+            data["shorts"] = self.shorts.snapshot()
             data["localIntegrations"] = self.local
             data["serverTime"] = seoul_now().isoformat()
             return json.dumps(data, ensure_ascii=False).encode()
@@ -164,10 +167,12 @@ class Workspace:
         del self.state["activity"][200:]
 
     def add_draft(self, topic, format_name, notes=""):
-        video = make_draft(topic, format_name, notes)
+        return self.add_video(make_draft(topic, format_name, notes))
+
+    def add_video(self, video):
         video.update({"id": uuid.uuid4().hex, "created": seoul_now().isoformat(), "status": "draft"})
         self.state["videos"].insert(0, video)
-        self.record("youtube", f"‘{topic}’ 영상 초안을 만들었습니다.")
+        self.record("youtube", f"‘{video['title']}’ 영상 초안을 만들었습니다.")
         return video
 
     def create_draft(self, payload):
@@ -241,6 +246,8 @@ class Workspace:
                     raise ValueError("아동용 콘텐츠 여부를 선택하세요.")
                 settings["youtubeKids"] = kids
             if settings["autoUpload"]:
+                if self.shorts.config["enabled"]:
+                    raise ValueError("하루 두 편 자동 예약을 중지한 뒤 주제 목록 자동 업로드를 설정하세요.")
                 channel = self.youtube.public_state()["channel"]
                 if not self.local or not channel or not settings["youtubeEnabled"] or type(settings["youtubeKids"]) is not bool:
                     raise ValueError("채널 연결, 유튜브 제작 예약과 아동용 콘텐츠 설정이 필요합니다.")
@@ -296,6 +303,8 @@ class Workspace:
 
     def due(self, job, now):
         settings = self.state["settings"]
+        if job == "youtube" and self.shorts.config["enabled"]:
+            return False
         if not settings[f"{job}Enabled"] or now.time() < time.fromisoformat(settings[f"{job}Time"]):
             return False
         if self.state["lastScheduled"].get(job) == now.date().isoformat():
@@ -310,7 +319,7 @@ class Workspace:
             self.youtube.disconnect()
             self.state["settings"]["autoUpload"] = False
             self.state["settings"].pop("autoUploadChannel", None)
-            self.save()
+            self.shorts.pause()
 
     def schedule(self):
         while True:
@@ -319,6 +328,7 @@ class Workspace:
                     now = seoul_now()
                     if any(self.due(job, now) for job in JOB_NAMES):
                         self.run("all", scheduled=True)
+                self.shorts.tick(now)
             except Exception:
                 LOGGER.exception("Scheduler failed")
             threading.Event().wait(15)
@@ -358,23 +368,26 @@ class Workspace:
             with self.lock:
                 video["status"] = "ready"
                 self.record("youtube", f"‘{video['title']}’ MP4를 만들었습니다.")
-                if self.local and video.get("autoUpload") and self.state["settings"]["autoUpload"]:
+                is_short_slot = "shortDay" in video
+                auto_enabled = self.shorts.can_upload(video) if is_short_slot else self.state["settings"]["autoUpload"]
+                if self.local and video.get("autoUpload") and auto_enabled:
                     try:
-                        upload_ready = self.prepare_upload(video, video["madeForKids"], video["publishAt"])
+                        upload_ready = self.prepare_upload(video, video["madeForKids"], video["publishAt"],
+                                                           automatic=is_short_slot)
                     except (ValueError, RuntimeError) as exc:
                         video["error"] = str(exc)
                 self.save()
             if upload_ready:
                 self.upload(video_id)
 
-    def queue_upload(self, video_id, made_for_kids, publish_at=None, confirmed_channel=None):
+    def queue_upload(self, video_id, made_for_kids, publish_at=None, confirmed_channel=None, *, automatic=False):
         with self.lock:
             video = self.find_video(video_id)
-            if self.prepare_upload(video, made_for_kids, publish_at, confirmed_channel):
+            if self.prepare_upload(video, made_for_kids, publish_at, confirmed_channel, automatic=automatic):
                 self.save()
                 self.workers.submit(self.upload, video_id)
 
-    def prepare_upload(self, video, made_for_kids, publish_at, confirmed_channel=None):
+    def prepare_upload(self, video, made_for_kids, publish_at, confirmed_channel=None, *, automatic=False):
         if type(made_for_kids) is not bool:
             raise ValueError("아동용 콘텐츠 여부를 선택하세요.")
         if video["status"] == "uploading":
@@ -397,12 +410,18 @@ class Workspace:
             publish_at = stamp.isoformat()
         self.youtube.credentials_for(expected)
         video.update(status="uploading", madeForKids=made_for_kids, uploadChannel=expected, publishAt=publish_at)
+        if "shortDay" in video:
+            video.update(shortAutoDispatch=automatic, autoUpload=automatic)
         video.pop("error", None)
         return True
 
     def upload(self, video_id):
         with self.lock:
             video = self.find_video(video_id)
+            if video.get("shortAutoDispatch") and not self.shorts.can_upload(video):
+                video.update(status="ready", error="자동 예약이 중지됐거나 공개 시간이 가까워졌습니다.")
+                self.save()
+                return
             location = video.get("uploadLocation")
         path = self.media_dir / f"{video_id}.mp4"
         try:
@@ -549,7 +568,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         workspace = self.server.workspace
         path = urlsplit(self.path).path
-        if path.startswith(("/api/kis/", "/api/youtube/")) and not self.local_connector():
+        if path.startswith(("/api/kis/", "/api/youtube/", "/api/shorts/")) and not self.local_connector():
             self.json_reply(403, {"error": "증권사와 채널은 로컬 FlowDesk 앱에서 연결하세요."})
             return
         try:
@@ -572,6 +591,10 @@ class Handler(BaseHTTPRequestHandler):
                 result["url"] = workspace.youtube.begin(payload)
             elif path == "/api/youtube/disconnect":
                 workspace.disconnect_youtube()
+            elif path == "/api/shorts/settings":
+                result["message"] = workspace.shorts.configure(payload)
+            elif path == "/api/shorts/command":
+                result["message"] = workspace.shorts.command(payload.get("command"))
             elif path == "/api/kis/connect":
                 workspace.broker.connect(payload)
             elif path == "/api/kis/settings":

@@ -210,6 +210,13 @@ async function smokeTest() {
   if (dashboard !== "자동화 대시보드" || state.portfolio.symbol !== "DEMO") {
     throw new Error("Dashboard or sample portfolio missing");
   }
+  const shortsPanel = await win.webContents.executeJavaScript(`new Promise((resolve) => {
+    location.hash = "youtube";
+    setTimeout(() => resolve(Boolean(document.querySelector(".shorts-panel"))), 600);
+  })`);
+  if (!shortsPanel || state.shorts.enabled || state.shorts.times.length !== 2) {
+    throw new Error("Shorts controls or default schedule missing");
+  }
   writeFileSync(path.join(smokeDir, "result.json"), JSON.stringify({ ok: true, version: app.getVersion(), dashboard, video: video.status }));
 }
 

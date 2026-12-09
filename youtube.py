@@ -182,11 +182,19 @@ class YoutubeConnection:
         return credentials
 
 
-def start_upload(video, path, credentials):
-    token = request_json(TOKEN, fields={
+def access_token(credentials):
+    response = request_json(TOKEN, fields={
         **{name: credentials[name] for name in ("client_id", "client_secret", "refresh_token")},
         "grant_type": "refresh_token",
-    })["access_token"]
+    })
+    token = response.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise RuntimeError("Google 인증을 갱신하지 못했습니다. YouTube 채널을 다시 연결해 주세요.")
+    return token
+
+
+def start_upload(video, path, credentials):
+    token = access_token(credentials)
     if expected := credentials.get("channel"):
         if channel_for(token)["id"] != expected["id"]:
             raise RuntimeError("업로드 대상 채널이 인증한 채널과 다릅니다. 채널을 다시 연결하세요.")
@@ -197,7 +205,7 @@ def start_upload(video, path, credentials):
             raise RuntimeError("예약 공개 시간이 지났습니다. 공개 시간을 다시 선택해 주세요.")
         status["publishAt"] = when.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     metadata = json.dumps({
-        "snippet": {"title": video["title"], "description": video["description"], "categoryId": "27"},
+        "snippet": {"title": video["title"], "description": video["description"], "categoryId": video.get("categoryId", "27")},
         "status": status,
     }).encode()
     upload = request.Request(f"{UPLOAD}?uploadType=resumable&part=snippet,status", data=metadata, headers={

@@ -8,6 +8,11 @@ from functools import lru_cache
 from PIL import Image, ImageDraw, ImageFont
 
 FORMATS = {"short": "쇼츠 · 9:16", "wide": "자막 영상 · 16:9"}
+SHORT_PALETTES = {
+    "game": ("게임", "#121328", "#212546", "#abc3ff"),
+    "meme": ("밈", "#261425", "#382039", "#ffc9e6"),
+    "trend": ("트렌드", "#112521", "#19382f", "#97f3cc"),
+}
 TOPICS = [
     ("직장인을 위한 ETF 입문", "한 종목 대신 여러 자산을 한 번에 담는 방법부터 살펴봅니다.", [
         "ETF는 여러 자산을 묶어 거래소에서 사고팔 수 있게 만든 펀드입니다.",
@@ -76,22 +81,26 @@ def render_video(video, destination):
     width, height = (720, 1280) if video["format"] == "short" else (1280, 720)
     horizontal = 65 if width < height else 105
     vertical = 65
-    accent = "#7af3bc"
+    source = video.get("shortSource")
+    short_category = source.get("category") if source else None
+    mark, background, surface, accent = SHORT_PALETTES.get(
+        short_category, ("FLOWDESK STUDIO", "#0e1513", "#182521", "#7af3bc")
+    )
     with tempfile.TemporaryDirectory(dir=destination.parent) as temp_name:
         temp = Path(temp_name)
         playlist = []
         for index, scene in enumerate(video["scenes"]):
-            frame = Image.new("RGB", (width, height), "#0e1513")
+            frame = Image.new("RGB", (width, height), background)
             draw = ImageDraw.Draw(frame)
             for x in range(horizontal, width, 42):
                 draw.line((x, 0, x, height), fill="#131f1b")
             for y in range(vertical, height, 42):
                 draw.line((0, y, width, y), fill="#131f1b")
             outline = (horizontal, vertical, width - horizontal, height - vertical)
-            draw.rounded_rectangle(outline, radius=30, fill="#182521", outline="#31483e", width=2)
+            draw.rounded_rectangle(outline, radius=30, fill=surface, outline=accent if source else "#31483e", width=2)
             inset = horizontal + 36
             text_width = width - inset * 2
-            draw.text((inset, vertical + 33), "FLOWDESK STUDIO", font=font(24, True), fill=accent)
+            draw.text((inset, vertical + 33), mark, font=font(24, True), fill=accent)
             title_font = font(19)
             title_lines = wrap(draw, video["title"], title_font, text_width)
             for row, line in enumerate(title_lines):

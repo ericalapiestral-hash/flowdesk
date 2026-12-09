@@ -11,6 +11,7 @@ const statusLabels = {
   draft: "초안 준비", rendering: "영상 생성 중", ready: "영상 완료",
   uploading: "업로드 중", uploaded: "비공개 업로드", scheduled: "공개 예약 완료",
 };
+const shortTopics = {game: "게임", meme: "밈", trend: "트렌드"};
 const kisModes = {paper: "KIS 모의 계좌", real: "KIS 실계좌"};
 const kisOrderStatuses = {sending: "전송 중", pending: "접수", filled: "체결", cancelled: "취소",
   expired: "만료", rejected: "거절", uncertain: "접수 확인 필요", not_placed: "접수 없음"};
@@ -273,16 +274,69 @@ function channelPanel() {
   const actions = state.localIntegrations ? button(channel ? "채널 변경" : "채널 연결", "links-line", "youtube-connect", "ghost sm") : "";
   return `${panelHead("YouTube 채널", "채널을 연결하면 비공개 업로드와 예약 공개를 사용할 수 있습니다.", actions)}
     ${channel ? `<div class="status-row"><div><strong>${escapeText(channel.title)}</strong> ${escapeText(channel.handle)}</div>${pill("연결됨", "active", true)}</div>
-       <div class="quick-actions"><a href="#settings" class="button ghost sm">제작 및 공개 예약 설정</a>
+       <div class="quick-actions">
        ${button("연결 해제", "", "youtube-disconnect", "ghost sm")}</div>` :
        `<p class="data-description">${pending ? "Google 인증 대기 중" : state.localIntegrations ? "연결된 채널이 없습니다." : "채널 연결은 설치된 FlowDesk 앱에서 사용할 수 있습니다."}</p>`}
     ${error ? `<p class="form-error">${escapeText(error)}</p>` : ""}`;
 }
 
+function shortsFeedback() {
+  const shorts = state.shorts;
+  return `<div class="status-row shorts-count"><span>오늘 공개 예약 <strong>${shorts.scheduledToday}/2편</strong></span>
+      ${shorts.pendingToday ? `<span>준비 중 ${shorts.pendingToday}편</span>` : ""}</div>
+    ${shorts.message ? `<p class="data-description" role="status">${escapeText(shorts.message)}</p>` : ""}
+    ${shorts.error ? `<p class="form-error" role="alert">${escapeText(shorts.error)}</p>` : ""}
+    ${shorts.candidates.length ? `<ul class="activity-list shorts-sources">${shorts.candidates.slice(0, 4).map((item) => `<li>
+      ${pill(shortTopics[item.category], "neutral")}
+      <div><a class="short-source-link" href="https://youtu.be/${escapeText(item.videoId)}" target="_blank" rel="noopener noreferrer">${escapeText(item.title)}</a>
+      <span>${escapeText(item.channel)} · ${numbers.format(item.views)}회</span></div></li>`).join("")}</ul>` : ""}`;
+}
+
+function shortsPanel() {
+  if (!state.shorts) return "";
+  const shorts = state.shorts;
+  const channel = state.youtubeConnection.channel;
+  const shortcuts = ["트렌드 찾기", "게임 쇼츠 만들기", "밈 쇼츠 만들기", "쇼츠 두 편 만들기", "오늘 두 편 예약", "자동화 일시정지"];
+  return `<section class="panel standard-panel shorts-panel">
+    ${panelHead("쇼츠 자동화", "최근 7일 YouTube의 밈·게임·트렌드 소재를 찾습니다. 정치·종교·도박 등은 제외합니다.",
+      pill(shorts.enabled ? "자동 예약 켜짐" : "자동 예약 꺼짐", shorts.enabled ? "active" : "neutral", shorts.enabled))}
+    ${state.localIntegrations && channel ? `<div class="shorts-grid">
+      <form class="form shorts-config" data-form="shorts-settings">
+        <label class="toggle-control" for="shorts-enabled">하루 쇼츠 두 편 자동 예약
+          <input id="shorts-enabled" name="enabled" type="checkbox" ${shorts.enabled ? "checked" : ""}></label>
+        <div class="field-grid">
+          <div class="field"><label for="shorts-time-first">첫 공개 시간</label><input id="shorts-time-first" name="first" type="time" value="${shorts.times[0]}" required></div>
+          <div class="field"><label for="shorts-time-second">두 번째 공개 시간</label><input id="shorts-time-second" name="second" type="time" value="${shorts.times[1]}" required></div>
+        </div>
+        <div class="field"><label for="shorts-kids">쇼츠의 아동용 콘텐츠 여부</label><select id="shorts-kids" name="kids">
+          <option value="">선택해 주세요</option><option value="no" ${shorts.madeForKids === false ? "selected" : ""}>아니요</option>
+          <option value="yes" ${shorts.madeForKids === true ? "selected" : ""}>예</option>
+        </select></div>
+        <p class="shorts-hint">한국 표준시 · ${escapeText(channel.title)}<br>다음 24시간의 공개를 준비하며, 놓친 슬롯은 당일 남은 시간에 배정합니다.</p>
+        <div class="form-footer"><button class="button primary" type="submit">자동 예약 설정 저장</button></div>
+        <span class="form-error" role="alert" hidden></span>
+      </form>
+      <div class="shorts-command">
+        <form class="form" data-form="shorts-command">
+          <div class="field"><label for="shorts-command">쇼츠 명령창</label><div class="command-entry">
+            <input id="shorts-command" name="command" type="text" maxlength="120" placeholder="예: 게임 쇼츠 만들기" required>
+            <button class="button primary" type="submit">실행</button>
+          </div></div>
+          <div class="shorts-shortcuts">${shortcuts.map((command) => button(command, "", "shorts-shortcut", "ghost sm", `data-command="${escapeText(command)}"`)).join("")}</div>
+          <span class="form-error" role="alert" hidden></span>
+        </form>
+        <div id="shorts-feedback">${shortsFeedback()}</div>
+      </div>
+    </div>` : `<p class="data-description">${state.localIntegrations ? "채널을 연결하면 소재 검색과 명령창을 사용할 수 있습니다." : "설치된 FlowDesk 앱에서 YouTube 채널을 연결해 사용하세요."}</p>
+      ${state.localIntegrations ? button("채널 연결", "links-line", "youtube-connect", "primary sm") : ""}`}
+  </section>`;
+}
+
 function youtubePage() {
-  return `${heading("유튜브 스튜디오", "자막 영상을 만들고 연결된 채널에서 공개를 예약하세요.",
-    button("초안 만들기", "add-line", "new-video", "primary"))}
+  return `${heading("유튜브 스튜디오", "쇼츠를 제작하고 연결된 채널에서 공개를 예약하세요.",
+    button("직접 초안 만들기", "add-line", "new-video", "ghost"))}
     <div class="stack">
+      ${shortsPanel()}
       ${pipeline(state.videos, true)}
       <section class="panel standard-panel" id="youtube-channel">${channelPanel()}</section>
     </div>`;
@@ -318,14 +372,15 @@ function settingsPage() {
             <div class="field"><label for="stockTime">실행 시간 (한국 표준시)</label><input id="stockTime" name="stockTime" type="time" value="${settings.stockTime}" required></div>
           </div>
         </section>
-        <section class="panel standard-panel">${panelHead("유튜브 제작 예약", "저장한 주제로 매일 새 콘텐츠 초안을 만듭니다.")}
-          <div class="form">
+        <section class="panel standard-panel">${panelHead("유튜브 제작 예약", state.shorts?.enabled ? "유튜브 스튜디오에서 하루 두 편 자동 예약을 관리하세요." : "저장한 주제로 매일 새 콘텐츠 초안을 만듭니다.")}
+          <details class="legacy-schedule" ${state.shorts?.enabled ? "" : "open"}>
+          <summary>주제 목록 예약</summary><div class="form">
             <label class="toggle-control" for="youtubeEnabled">매일 초안 생성 <input id="youtubeEnabled" name="youtubeEnabled" type="checkbox" ${settings.youtubeEnabled ? "checked" : ""}></label>
             <div class="field"><label for="youtubeTime">실행 시간 (한국 표준시)</label><input id="youtubeTime" name="youtubeTime" type="time" value="${settings.youtubeTime}" required></div>
             <div class="field"><label for="defaultTopic">예약 주제</label><input id="defaultTopic" name="defaultTopic" type="text" value="${escapeText(settings.defaultTopic)}" maxlength="65" required></div>
             <div class="field"><label for="defaultFormat">영상 형식</label><select id="defaultFormat" name="defaultFormat">${formatOptions(settings.defaultFormat)}</select></div>
             <label class="toggle-control" for="autoRender">초안 생성 후 MP4 만들기 <input id="autoRender" name="autoRender" type="checkbox" ${settings.autoRender ? "checked" : ""}></label>
-            ${state.localIntegrations ? `<label class="toggle-control" for="autoUpload">완성된 영상을 자동으로 공개 예약 <input id="autoUpload" name="autoUpload" type="checkbox" ${settings.autoUpload ? "checked" : ""} ${channel ? "" : "disabled"}></label>
+            ${state.localIntegrations ? `<label class="toggle-control" for="autoUpload">완성된 영상을 자동으로 공개 예약 <input id="autoUpload" name="autoUpload" type="checkbox" ${settings.autoUpload ? "checked" : ""} ${channel && !state.shorts?.enabled ? "" : "disabled"}></label>
               ${channel ? `<small>게시 채널 · ${escapeText(channel.title)}</small>` : '<a class="text-link" href="#youtube">YouTube 채널 연결</a>'}
               <div class="field"><label for="publishTime">공개 시간 (한국 표준시)</label><input id="publishTime" name="publishTime" type="time" value="${settings.publishTime}" required></div>
               <div class="field"><label for="youtubeKids">예약 영상의 아동용 콘텐츠 여부</label><select id="youtubeKids" name="youtubeKids">
@@ -333,7 +388,7 @@ function settingsPage() {
               </select></div>
               <div class="field"><label for="youtubeQueue">자동 게시할 주제 목록</label><textarea id="youtubeQueue" name="youtubeQueue" rows="3" maxlength="5950" placeholder="새 주제를 한 줄에 하나씩 입력하세요.">${escapeText(settings.youtubeQueue.join("\n"))}</textarea>
               <small>예약 시간이 되면 첫 주제를 제작합니다. YouTube에 예약한 영상은 앱을 닫아도 지정한 시간에 공개됩니다.</small></div>` : ""}
-          </div>
+          </div></details>
         </section>
       </div>
       <div class="info-box">${icon("information-line")} <span>예약은 서버가 실행 중일 때 한국 표준시 기준 하루 한 번 작동합니다. 같은 날 재시작하면 지나간 예약을 처리합니다.</span></div>
@@ -555,9 +610,12 @@ async function refresh(force = false) {
     const engine = $("#engine-caption");
     engine.innerHTML = '<span class="dot"></span>연결됨';
     engine.classList.remove("off");
-    const changed = ["activity", "settings", "portfolio"].some((key) => JSON.stringify(previous?.[key]) !== JSON.stringify(next[key]));
+    const changed = ["activity", "settings", "portfolio", "videos"].some((key) => JSON.stringify(previous?.[key]) !== JSON.stringify(next[key]));
     const protectedView = ["stock", "settings"].includes(pageName()) || pageNode.contains(document.activeElement);
     if (force || !previous || (changed && !protectedView && !dialog.open)) renderPage();
+    if ($("#shorts-feedback") && JSON.stringify(previous?.shorts) !== JSON.stringify(next.shorts)) {
+      $("#shorts-feedback").innerHTML = shortsFeedback();
+    }
     if ($("#kis-market")) $("#kis-market").innerHTML = brokerMarket();
     if ($("#kis-controls") && ["mode", "enabled", "hasUncertain", "profiles"].some((key) =>
       JSON.stringify(previous?.broker?.[key]) !== JSON.stringify(next.broker[key]))) {
@@ -565,6 +623,9 @@ async function refresh(force = false) {
     }
     if (JSON.stringify(previous?.youtubeConnection) !== JSON.stringify(next.youtubeConnection)) {
       if ($("#youtube-channel")) $("#youtube-channel").innerHTML = channelPanel();
+      if ($(".shorts-panel") && previous?.youtubeConnection.channel?.id !== next.youtubeConnection.channel?.id) {
+        $(".shorts-panel").outerHTML = shortsPanel();
+      }
       const oauthStatus = $("#oauth-status", dialog);
       if (oauthStatus && !next.youtubeConnection.pending) {
         const channel = next.youtubeConnection.channel;
@@ -699,6 +760,7 @@ function openVideo(id) {
   openDialog(escapeText(video.title), formats[video.format], `${status}${message}${media}
     <span class="field-title">장면별 대본</span><ul class="script-list">${scenes}</ul>
     <span class="field-title">영상 설명</span><p class="description">${escapeText(video.description)}</p>
+    ${video.shortSource ? `<a class="text-link" href="https://youtu.be/${escapeText(video.shortSource.videoId)}" target="_blank" rel="noopener noreferrer">참고 영상 ${icon("arrow-right-up-line")}</a>` : ""}
     ${video.status === "rendering" ? '<p class="empty">자막 영상 제작이 끝나면 이 화면에 표시됩니다.</p>' : ""}
     ${actions ? `<div class="form-footer">${actions}</div>` : ""}`);
 }
@@ -795,6 +857,12 @@ document.addEventListener("click", (event) => {
     case "schedule-video": confirmUpload(id, true); break;
     case "youtube-connect": openYoutubeConnection(); break;
     case "youtube-disconnect": integrationAction("/api/youtube/disconnect", {}, "채널 연결을 해제했습니다."); break;
+    case "shorts-shortcut": {
+      const form = $('[data-form="shorts-command"]');
+      $("#shorts-command", form).value = control.dataset.command;
+      form.requestSubmit();
+      break;
+    }
     case "kis-connect": openBrokerConnection(); break;
     case "kis-start": openBrokerStart(); break;
     case "kis-stop": integrationAction("/api/kis/enable", {enabled: false}, "신규 주문을 중지했습니다."); break;
@@ -880,6 +948,16 @@ async function submitForm(form, fields) {
       `<p class="data-description" id="oauth-status" role="status">Google 인증을 기다리고 있습니다.</p>
         <a class="button primary" id="oauth-link" href="${escapeText(url)}" target="_blank" rel="noopener noreferrer">Google에서 계속 ${icon("arrow-right-up-line")}</a>`);
     return "Google 인증을 준비했습니다.";
+  }
+  if (formName === "shorts-settings") {
+    const result = await api("/api/shorts/settings", {enabled: fields.has("enabled"),
+      times: [read("first"), read("second")], madeForKids: read("kids") ? read("kids") === "yes" : null,
+      channelId: state.youtubeConnection.channel?.id});
+    return result.message;
+  }
+  if (formName === "shorts-command") {
+    const result = await api("/api/shorts/command", {command: read("command")});
+    return result.message;
   }
   const id = form.dataset.id;
   const video = state.videos.find((item) => item.id === id);
