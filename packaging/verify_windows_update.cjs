@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
-const { extractFile } = require("@electron/asar");
+const { extractFile, uncache } = require("@electron/asar");
 const { _electron: electron } = require("playwright");
 
 const binary = path.join(process.env.LOCALAPPDATA, "Programs", "FlowDesk", "FlowDesk.exe");
@@ -22,6 +22,7 @@ async function waitFor(check, timeout, description) {
 
 function installedVersion() {
   try {
+    uncache(asar);
     return JSON.parse(extractFile(asar, "package.json")).version;
   } catch {
     return null; // NSIS may still be replacing the installed files.
