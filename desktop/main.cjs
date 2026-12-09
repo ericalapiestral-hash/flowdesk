@@ -34,6 +34,8 @@ function backendLocation() {
     script: path.join(root, "app", "app.py"),
     ffmpeg: path.join(root, "tools", "ffmpeg.exe"),
     font: path.join(root, "tools", "NotoSansCJKkr-Regular.otf"),
+    fontBold: path.join(root, "tools", "NotoSansCJKkr-Bold.otf"),
+    narrationModel: path.join(root, "tools", "voice"),
   };
 }
 
@@ -42,6 +44,8 @@ function startBackend() {
   const env = { ...process.env, FLOWDESK_DESKTOP_TOKEN: desktopToken, PYTHONIOENCODING: "utf-8" };
   if (runtime.ffmpeg) env.FLOWDESK_FFMPEG = runtime.ffmpeg;
   if (runtime.font) env.FLOWDESK_VIDEO_FONT = runtime.font;
+  if (runtime.fontBold) env.FLOWDESK_VIDEO_FONT_BOLD = runtime.fontBold;
+  if (runtime.narrationModel) env.FLOWDESK_NARRATION_MODEL = runtime.narrationModel;
   backend = spawn(runtime.python, ["-u", runtime.script, "--host", "127.0.0.1", "--port", "0", "--data", path.join(app.getPath("userData"), "data")], {
     env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
   });
@@ -193,7 +197,7 @@ async function smokeTest() {
   }
 
   const title = "Windows 실행 확인";
-  const draft = await api("/api/videos", { topic: title, format: "short" });
+  const draft = await api("/api/videos", { topic: title, format: "short", notes: "자막과 내레이션을 확인합니다." });
   await api(`/api/videos/${draft.id}/render`, {});
   let state;
   const deadline = Date.now() + 120_000;
@@ -206,6 +210,10 @@ async function smokeTest() {
   }
   const video = state?.videos.find(({ id }) => id === draft.id);
   if (video?.status !== "ready") throw new Error("MP4 render timed out");
+  const render = video.renderInfo;
+  if (render?.width !== 1080 || render.height !== 1920 || render.fps !== 30 || !render.narration) {
+    throw new Error("1080p Shorts or Korean narration missing");
+  }
   const dashboard = await win.webContents.executeJavaScript("document.querySelector('h1')?.textContent");
   if (dashboard !== "자동화 대시보드" || state.portfolio.symbol !== "DEMO") {
     throw new Error("Dashboard or sample portfolio missing");
@@ -217,7 +225,7 @@ async function smokeTest() {
   if (!shortsPanel || state.shorts.enabled || state.shorts.times.length !== 2) {
     throw new Error("Shorts controls or default schedule missing");
   }
-  writeFileSync(path.join(smokeDir, "result.json"), JSON.stringify({ ok: true, version: app.getVersion(), dashboard, video: video.status }));
+  writeFileSync(path.join(smokeDir, "result.json"), JSON.stringify({ ok: true, version: app.getVersion(), dashboard, video: video.status, render }));
 }
 
 if (app.requestSingleInstanceLock()) {

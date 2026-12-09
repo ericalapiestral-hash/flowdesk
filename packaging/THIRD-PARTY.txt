@@ -12,6 +12,15 @@ Corresponding build information, library sources and archive:
 Noto Sans CJK KR is distributed under the SIL Open Font License. The license
 file is included next to the font.
 
+Supertonic 3 model weights by Supertone Inc. are distributed under the
+OpenRAIL-M Model License in voice/Supertonic-3-Model-LICENSE. Use and
+redistribution of the model are subject to that license, including the use
+restrictions under paragraph 5 and Attachment A.
+  https://huggingface.co/Supertone/supertonic-3
+
+The sherpa-onnx runtime's license files and its dependencies' notices are
+included in the installed Python packages.
+
 The bundled Python runtime, Pillow and tzdata licenses are included under
 resources/backend/python. Electron and Chromium ship with their license files.
 The web assets include the licenses for Pretendard and Remix Icon.

@@ -7,12 +7,9 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont
 
+from studio_motion import render_short
+
 FORMATS = {"short": "쇼츠 · 9:16", "wide": "자막 영상 · 16:9"}
-SHORT_PALETTES = {
-    "game": ("게임", "#121328", "#212546", "#abc3ff"),
-    "meme": ("밈", "#261425", "#382039", "#ffc9e6"),
-    "trend": ("트렌드", "#112521", "#19382f", "#97f3cc"),
-}
 TOPICS = [
     ("직장인을 위한 ETF 입문", "한 종목 대신 여러 자산을 한 번에 담는 방법부터 살펴봅니다.", [
         "ETF는 여러 자산을 묶어 거래소에서 사고팔 수 있게 만든 펀드입니다.",
@@ -67,7 +64,7 @@ def wrap(draw, text, font, width):
 
 @lru_cache(maxsize=24)
 def font(size, bold=False):
-    override = os.getenv("FLOWDESK_VIDEO_FONT")
+    override = (os.getenv("FLOWDESK_VIDEO_FONT_BOLD") if bold else None) or os.getenv("FLOWDESK_VIDEO_FONT")
     if override:
         return ImageFont.truetype(override, size)
     variant = "Bold" if bold else "Regular"
@@ -78,14 +75,12 @@ def render_video(video, destination):
     ffmpeg = os.getenv("FLOWDESK_FFMPEG") or shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("영상 생성에는 FFmpeg가 필요합니다.")
-    width, height = (720, 1280) if video["format"] == "short" else (1280, 720)
-    horizontal = 65 if width < height else 105
+    if video["format"] == "short":
+        return render_short(video, destination, ffmpeg, font)
+    width, height = 1280, 720
+    horizontal = 105
     vertical = 65
-    source = video.get("shortSource")
-    short_category = source.get("category") if source else None
-    mark, background, surface, accent = SHORT_PALETTES.get(
-        short_category, ("FLOWDESK STUDIO", "#0e1513", "#182521", "#7af3bc")
-    )
+    mark, background, surface, accent = "FLOWDESK STUDIO", "#0e1513", "#182521", "#7af3bc"
     with tempfile.TemporaryDirectory(dir=destination.parent) as temp_name:
         temp = Path(temp_name)
         playlist = []
@@ -97,7 +92,7 @@ def render_video(video, destination):
             for y in range(vertical, height, 42):
                 draw.line((0, y, width, y), fill="#131f1b")
             outline = (horizontal, vertical, width - horizontal, height - vertical)
-            draw.rounded_rectangle(outline, radius=30, fill=surface, outline=accent if source else "#31483e", width=2)
+            draw.rounded_rectangle(outline, radius=30, fill=surface, outline="#31483e", width=2)
             inset = horizontal + 36
             text_width = width - inset * 2
             draw.text((inset, vertical + 33), mark, font=font(24, True), fill=accent)
@@ -106,7 +101,7 @@ def render_video(video, destination):
             for row, line in enumerate(title_lines):
                 draw.text((inset, vertical + 72 + 23 * row), line, font=title_font, fill="#a1b5ab")
             draw.text((inset, int(height * 0.30)), scene["label"], font=font(25, True), fill=accent)
-            size = 53 if width < height else 50
+            size = 50
             body = font(size, True)
             lines = wrap(draw, scene["text"], body, text_width)
             while len(lines) * (size + 14) > height * 0.46 and size > 24:

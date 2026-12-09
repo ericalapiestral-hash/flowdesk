@@ -741,6 +741,9 @@ function openVideo(id) {
     media = `<video class="preview-video" src="/media/${id}.mp4" controls preload="metadata" playsinline aria-label="제작 영상"></video>`;
     actions += `<a class="button ghost" href="/media/${id}.mp4" download="${escapeText(video.title)}.mp4">${icon("download-2-line")} MP4 다운로드</a>`;
   }
+  if (video.status === "ready" && video.format === "short" && !video.hasUploadSession) {
+    actions += button("다시 제작", "refresh-line", "render-video", "ghost", `data-id="${id}" data-remake="true"`);
+  }
   if (["uploaded", "scheduled"].includes(video.status)) {
     actions += `<a class="button" href="https://youtu.be/${video.youtubeId}" target="_blank" rel="noopener noreferrer">YouTube에서 보기 ${icon("arrow-right-up-line")}</a>`;
   } else if (video.status === "ready" && state.youtubeConfigured) {
@@ -754,6 +757,7 @@ function openVideo(id) {
 
   const published = video.publishAt ? new Date(video.publishAt) : null;
   const status = `<div class="status-row">${pill(statusLabels[video.status], video.status)}
+    ${video.renderInfo ? `<span>1080p · ${video.renderInfo.narration ? "한국어 내레이션" : "배경음"}</span>` : ""}
     ${published ? `<span>공개 요청 ${shortDate.format(published)} ${clock.format(published)} KST</span>` : ""}</div>`;
   const message = video.error ? `<p class="form-error" role="alert">${escapeText(video.error)}</p>` : "";
   const scenes = video.scenes.map((scene) => `<li><strong>${escapeText(scene.label)}</strong>${escapeText(scene.text)}</li>`).join("");
@@ -761,7 +765,7 @@ function openVideo(id) {
     <span class="field-title">장면별 대본</span><ul class="script-list">${scenes}</ul>
     <span class="field-title">영상 설명</span><p class="description">${escapeText(video.description)}</p>
     ${video.shortSource ? `<a class="text-link" href="https://youtu.be/${escapeText(video.shortSource.videoId)}" target="_blank" rel="noopener noreferrer">참고 영상 ${icon("arrow-right-up-line")}</a>` : ""}
-    ${video.status === "rendering" ? '<p class="empty">자막 영상 제작이 끝나면 이 화면에 표시됩니다.</p>' : ""}
+    ${video.status === "rendering" ? '<p class="empty">영상 제작이 끝나면 이 화면에 표시됩니다.</p>' : ""}
     ${actions ? `<div class="form-footer">${actions}</div>` : ""}`);
 }
 
@@ -824,7 +828,7 @@ async function requestRender(buttonNode) {
   const id = buttonNode.dataset.id;
   buttonNode.disabled = true;
   try {
-    await api(`/api/videos/${id}/render`, {});
+    await api(`/api/videos/${id}/render`, {remake: buttonNode.dataset.remake === "true"});
     await refresh(true);
     toast("MP4 생성을 시작했습니다.");
   } catch (error) {

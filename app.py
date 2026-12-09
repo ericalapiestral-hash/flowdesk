@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from kis import BrokerAutomation, KisRejected, KisUnavailable
 from secrets_store import SecretStore
-from shorts import ShortsAutomation
+from shorts import ShortsAutomation, make_short
 from studio import FORMATS, TOPICS, make_draft, render_video
 from trading import DEMO_SYMBOL, demo_prices, parse_prices, simulate
 from youtube import YoutubeConnection, finish_upload, legacy_credentials, start_upload
@@ -339,12 +339,16 @@ class Workspace:
                 return video
         raise FileNotFoundError
 
-    def queue_render(self, video_id):
+    def queue_render(self, video_id, *, remake=False):
         with self.lock:
             video = self.find_video(video_id)
             if video["status"] == "rendering":
                 return
-            if video["status"] != "draft":
+            if remake:
+                if video["status"] != "ready" or video["format"] != "short" or video.get("uploadLocation"):
+                    raise ValueError("업로드를 시작하기 전의 쇼츠만 다시 제작할 수 있습니다.")
+                video.update(remake=True, autoUpload=False, shortAutoDispatch=False)
+            elif video["status"] != "draft":
                 raise ValueError("이 영상은 이미 만들어졌습니다.")
             video["status"] = "rendering"
             video.pop("error", None)
@@ -354,18 +358,30 @@ class Workspace:
     def render(self, video_id):
         with self.lock:
             video = self.find_video(video_id)
+            remake = video.get("remake")
+            render_input = dict(video)
+        destination = self.media_dir / f"{video_id}.mp4"
+        changes = {}
         try:
-            render_video(video, self.media_dir / f"{video_id}.mp4")
+            if remake and video.get("shortSource"):
+                changes = make_short(video["shortSource"])
+                render_input.update(changes)
+            info = render_video(render_input, destination)
         except Exception as exc:
             LOGGER.exception("Video creation failed")
             message = str(exc) if isinstance(exc, RuntimeError) else "영상을 만들지 못했습니다. FFmpeg와 영상용 글꼴을 확인하세요."
             with self.lock:
-                video.update(status="draft", error=message)
+                video.update(status="ready" if remake and destination.is_file() else "draft", error=message)
+                video.pop("remake", None)
                 self.record("youtube", f"‘{video['title']}’ 영상 생성에 실패했습니다.", "error")
                 self.save()
         else:
             upload_ready = False
             with self.lock:
+                video.update(changes)
+                video.pop("remake", None)
+                if isinstance(info, dict):
+                    video["renderInfo"] = info
                 video["status"] = "ready"
                 self.record("youtube", f"‘{video['title']}’ MP4를 만들었습니다.")
                 is_short_slot = "shortDay" in video
@@ -605,7 +621,7 @@ class Handler(BaseHTTPRequestHandler):
                 workspace.broker.resolve(payload)
             elif (video := re.fullmatch(r"/api/videos/([a-f0-9]{32})/(render|upload)", path)):
                 if video[2] == "render":
-                    workspace.queue_render(video[1])
+                    workspace.queue_render(video[1], remake=payload.get("remake") is True)
                 else:
                     workspace.queue_upload(video[1], payload.get("madeForKids"), payload.get("publishAt"),
                                            payload.get("channelId"))

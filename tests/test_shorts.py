@@ -164,6 +164,21 @@ class ShortsSchedulerTests(unittest.TestCase):
         self.assertEqual(video["status"], "ready")
         self.assertFalse(json.loads(self.workspace.snapshot())["shorts"]["enabled"])
 
+    def test_remake_failure_preserves_existing_mp4_for_review(self):
+        video = self.workspace.add_video(make_short(GAME))
+        video.update(status="ready", title="이전 영상", autoUpload=True, shortAutoDispatch=True)
+        previous = self.workspace.media_dir / f"{video['id']}.mp4"
+        previous.write_bytes(b"original")
+        with patch("app.render_video", side_effect=RuntimeError("렌더링 실패")), self.assertLogs("flowdesk", level="ERROR"):
+            self.workspace.queue_render(video["id"], remake=True)
+            self.workspace.workers.submit(lambda: None).result()
+            self.workspace.workers.shutdown()
+        self.assertEqual(video["status"], "ready")
+        self.assertEqual(video["title"], "이전 영상")
+        self.assertEqual(previous.read_bytes(), b"original")
+        self.assertFalse(video["autoUpload"])
+        self.assertFalse(video["shortAutoDispatch"])
+
 
 if __name__ == "__main__":
     unittest.main()

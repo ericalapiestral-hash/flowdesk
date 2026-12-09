@@ -169,47 +169,65 @@ def pick_sources(candidates, videos, count):
     return picked
 
 
+STORIES = {
+    "game": (
+        ("조작 하나만 바꿔 보세요", "조작 하나만 바꿔 보면, 어떤 동작이 차이를 만드는지 보여요."),
+        ("같은 위치에서 시작", "같은 지점 · 같은 상황", "예를 들어, 두 번 모두 같은 위치와 같은 상황에서 시작해요."),
+        ("두 번째에는 한 번만", "입력 타이밍만 바꿔 보기", "두 번째 시도에선 버튼을 누르는 타이밍만 바꿔 봐요."),
+        ("전후를 한 화면에", "바뀐 결과 하나만 비교", "두 장면을 붙여 보면, 어떤 입력이 결과를 바꿨는지 더 잘 보여요."),
+    ),
+    "update": (
+        ("패치 전후, 한 장면으로", "업데이트가 체감되는지 궁금하면 같은 장면을 두 번 보면 돼요."),
+        ("패치 전 장면", "같은 버튼을 한 번만", "예시로, 같은 위치에서 같은 버튼을 한 번 눌러 봐요."),
+        ("패치 후 장면", "첫 반응까지 걸리는 시간", "다음엔 설정을 그대로 두고 첫 반응이 나오는 순간을 비교해요."),
+        ("차이만 남기기", "비교할 동작은 하나면 충분", "비교할 동작이 하나면, 무엇이 달라졌는지 훨씬 잘 보여요."),
+    ),
+    "meme": (
+        ("반전은 한 박자 뒤에", "같은 대사라도 반전 컷을 보여주는 타이밍에 따라 느낌이 달라져요."),
+        ("“5분만 쉴게”", "첫 컷은 평범하게", "예를 들어 첫 컷에서, 오 분만 쉰다고 말해요."),
+        ("다음 컷은 내일 아침", "한 박자 쉰 뒤 반전", "잠깐 쉬고 다음 컷. 알람을 보니 벌써 내일 아침이에요."),
+        ("설정 한 컷, 반전 한 컷", "반전 앞에 짧은 쉼", "같은 농담이라도 반전 앞을 한 박자 비워 보세요."),
+    ),
+    "trend": (
+        ("컷이 매끄럽게 이어지는 이유", "컷을 바꿔도 화면이 이어져 보이는 건, 시선이 같은 곳에 있기 때문이에요."),
+        ("첫 컷에서 시선 고정", "인물을 중앙에 둬 보세요", "예를 들어, 첫 컷에서 인물을 화면 한가운데에 둬요."),
+        ("다음 컷도 같은 자리", "컷이 바뀌어도 위치는 그대로", "장면을 바꿀 때 인물을 같은 자리에 두면, 시선이 튀지 않아요."),
+        ("위치와 움직임 맞추기", "전환 전후를 나란히 확인", "편집할 때 전환 앞뒤를 멈추고, 위치와 움직임이 이어지는지 확인해 보세요."),
+    ),
+    "illusion": (
+        ("처음 본 모양이 전부일까?", "착시는 첫눈에 본 모양과 다시 본 모양이 다르게 느껴지는 데서 시작해요."),
+        ("첫눈에 본 모양", "가운데의 원에 시선 고정", "예를 들어 화면 한가운데의 원만 잠깐 봐요."),
+        ("이번에는 주변을 보기", "같은 원, 다른 주변", "이제 원은 그대로 두고, 주변의 선이나 도형으로 시선을 옮겨 봐요."),
+        ("시선이 바뀌는 순간", "어느 쪽이 먼저 보였나요?", "모양이 바뀐 것처럼 느껴졌다면, 처음 어디에 시선을 뒀는지 떠올려 보세요."),
+    ),
+}
+
+
 def make_short(source):
     category = source["category"]
     label = TOPICS[category][0]
     topic = source["title"].strip(" #!.?")[:54]
-    title = f"{label} 한 컷 · {topic}"
-    commentary = {
-        "game": ("플레이 포인트", "같은 장면을 한 번 더 보고, 결과가 달라지는 조작이나 타이밍 하나를 찾아보세요."),
-        "meme": ("밈 포인트", "대사가 나오기 전과 뒤를 비교해 보세요. 기대가 뒤집히는 순간이 웃음 포인트예요."),
-        "trend": ("포맷 포인트", "첫 1초에 시선을 끄는 장면과 다음 컷으로 넘어가는 타이밍을 따로 보세요."),
-    }[category]
-    tailored = {
-        "game": (
-            ("업데이트", "비교 포인트", "업데이트를 체감하려면 같은 화면의 이전과 이후를 비교해 보세요. 메뉴 위치나 조작 하나만 잡아도 차이가 보여요."),
-            ("스피드런", "기록 단축 포인트", "전체 기록보다 코너 하나를 보세요. 진입 속도와 다음 입력 타이밍이 어떻게 이어지는지 따라가 보세요."),
-            ("챌린지", "도전 포인트", "도전 규칙을 한 문장으로 적고 첫 시도와 성공 시도를 비교해 보세요. 바뀐 한 가지를 찾기 좋아요."),
-        ),
-        "meme": (
-            ("리믹스", "리믹스 포인트", "원래 형식에서 대사와 화면 중 어느 쪽이 바뀌었는지 찾아보세요. 한 요소만 바꿔도 같은 형식이 달리 느껴져요."),
-            ("유행어", "말맛 포인트", "같은 말을 진지한 상황과 엉뚱한 상황에 놓아 보세요. 뜻과 상황이 어긋나는 순간이 핵심이에요."),
-        ),
-        "trend": (
-            ("착시", "착시 포인트", "화면을 보자마자 눈에 들어온 모양과 한 번 더 본 뒤의 모양을 비교해 보세요. 시선이 옮겨가는 지점이 핵심이에요."),
-            ("편집", "편집 포인트", "전환 직전 프레임에서 인물의 위치를 기억해 보세요. 다음 컷에서도 위치나 움직임이 이어지면 전환이 더 매끄럽게 느껴져요."),
-        ),
-    }
-    for keyword, heading, text in tailored[category]:
-        if keyword in topic:
-            commentary = (heading, text)
-            break
-    views = f"{source['views']:,}회"
+    theme = "update" if category == "game" and "업데이트" in topic else (
+        "illusion" if category == "trend" and "착시" in topic else category
+    )
+    hook, before, after, payoff = STORIES[theme]
+    title = f"{hook[0]} · {topic}"
     ref = f"https://youtu.be/{source['videoId']}"
     scenes = [
-        {"label": f"요즘 {label} 한 컷", "text": topic},
-        {"label": "발견 기록", "text": f"최근 7일 공개 영상. 조회 시점 기준 {views} 조회를 기록했어요."},
-        {"label": commentary[0], "text": commentary[1]},
-        {"label": "원본 영상은 설명란에", "text": f"참고한 채널은 ‘{source['channel']}’입니다."},
+        {"label": "오프닝", "headline": hook[0], "caption": hook[0], "text": hook[1], "visual": "hook"},
+        {"label": "소재 소개", "headline": "오늘의 소재", "caption": topic,
+         "text": f"오늘 소재는 {topic}. 이 주제로 짧은 예시를 볼게요.",
+         "kicker": f"참고 영상 · {source['channel']}", "visual": "source"},
     ]
+    for (headline, caption, narration), visual, scene_label in zip(
+        (before, after, payoff), ("before", "after", "result"), ("비교 포인트", "두 번째 장면", "한 줄 정리")
+    ):
+        scenes.append({"label": scene_label, "headline": headline, "caption": caption,
+                       "text": narration, "kicker": "해설을 위한 예시", "visual": visual})
     return {
-        "topic": topic, "title": title, "format": "short", "scenes": scenes,
+        "topic": topic, "title": title[:100], "format": "short", "scenes": scenes,
         "categoryId": TOPICS[category][1], "shortSource": source,
-        "description": f"{topic}\n{commentary[1]}\n\n참고 영상 · {source['channel']}\n{ref}\n\n#Shorts #{label}",
+        "description": f"{topic}\n{payoff[2]}\n\n참고 영상 · {source['channel']}\n{ref}\n\n#Shorts #{label}",
     }
 
 
