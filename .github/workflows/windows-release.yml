@@ -1,57 +1,53 @@
-name: Windows build and release
+name: Verify Windows update to v0.3.0
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [ci/verify-v0.3.0-update]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  windows:
+  upgrade:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
           cache: npm
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.14"
       - run: npm ci
-      - run: python packaging/stage_backend.py
-      - run: ./build/backend/python/python.exe -m unittest discover -s tests
-      - run: npm run pack:win
-      - run: python packaging/verify_release.py
-      - run: ./packaging/smoke_windows.ps1
+      - run: npm install --no-save --package-lock=false playwright@1.65.2
+      - name: Download published v0.2.0
         shell: pwsh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: FlowDesk-Windows-x64
-          path: |
-            dist/FlowDesk-Setup-*-x64.exe
-            dist/FlowDesk-Setup-*-x64.exe.blockmap
-            dist/latest.yml
-          if-no-files-found: error
-
-  publish:
-    if: github.ref_type == 'tag'
-    needs: windows
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: FlowDesk-Windows-x64
-          path: release
-      - name: Publish verified installer and update metadata
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" release/* \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          $ProgressPreference = "SilentlyContinue"
+          $uri = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v0.2.0/FlowDesk-Setup-0.2.0-x64.exe"
+          Invoke-WebRequest -Uri $uri -OutFile (Join-Path $env:RUNNER_TEMP "FlowDesk-Setup-0.2.0-x64.exe")
+      - name: Wait for the public v0.3.0 release
+        shell: pwsh
+        run: |
+          $deadline = (Get-Date).AddMinutes(9)
+          do {
+            try {
+              $release = Invoke-RestMethod "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/latest"
+              $assets = $release.assets.name
+              if ($release.tag_name -eq "v0.3.0" -and $assets -contains "latest.yml" -and $assets -contains "FlowDesk-Setup-0.3.0-x64.exe") { exit 0 }
+            } catch { Write-Host "Waiting for the public release" }
+            Start-Sleep -Seconds 10
+          } while ((Get-Date) -lt $deadline)
+          throw "Public v0.3.0 did not have the expected installer and update manifest"
+      - name: Install 0.2.0
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "FlowDesk-Setup-0.2.0-x64.exe"
+          $setup = Start-Process $installer -ArgumentList "/S" -PassThru
+          if (-not $setup.WaitForExit(90000) -or $setup.ExitCode -ne 0) {
+            throw "The 0.2.0 installer did not complete successfully"
+          }
+      - name: Verify automatic update and migrated integrations
+        run: node packaging/verify_windows_update.cjs
