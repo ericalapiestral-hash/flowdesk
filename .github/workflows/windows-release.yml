@@ -1,18 +1,19 @@
-name: Windows build and release
+name: Verify Windows update to v0.1.0
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [ci/verify-v0.1.0-update]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  windows:
+  upgrade:
     runs-on: windows-latest
     timeout-minutes: 25
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -23,34 +24,32 @@ jobs:
         with:
           python-version: "3.14"
       - run: npm ci
-      - run: python packaging/stage_backend.py
-      - run: npm run pack:win
-      - run: python packaging/verify_release.py
-      - run: ./packaging/smoke_windows.ps1
-        shell: pwsh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: FlowDesk-Windows-x64
-          path: |
-            dist/FlowDesk-Setup-*-x64.exe
-            dist/FlowDesk-Setup-*-x64.exe.blockmap
-            dist/latest.yml
-          if-no-files-found: error
-
-  publish:
-    if: github.ref_type == 'tag'
-    needs: windows
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: FlowDesk-Windows-x64
-          path: release
-      - name: Publish verified installer and update metadata
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - run: npm install --no-save --package-lock=false playwright@1.65.2
+      - name: Build an unpublished 0.0.9 installer
         run: |
-          gh release create "$GITHUB_REF_NAME" release/* \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          npm version 0.0.9 --no-git-tag-version
+          python packaging/stage_backend.py
+          npm run pack:win -- --config.nsis.runAfterFinish=false
+          python packaging/verify_release.py
+      - name: Wait for the public v0.1.0 release
+        shell: pwsh
+        run: |
+          $deadline = (Get-Date).AddMinutes(8)
+          do {
+            try {
+              $release = Invoke-RestMethod "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/latest"
+              $assets = $release.assets.name
+              if ($release.tag_name -eq "v0.1.0" -and $assets -contains "latest.yml" -and $assets -contains "FlowDesk-Setup-0.1.0-x64.exe") { exit 0 }
+            } catch { Write-Host "Waiting for the public release" }
+            Start-Sleep -Seconds 10
+          } while ((Get-Date) -lt $deadline)
+          throw "Public v0.1.0 did not have the expected installer and update manifest"
+      - name: Install 0.0.9
+        shell: pwsh
+        run: |
+          $setup = Start-Process (Resolve-Path "dist/FlowDesk-Setup-0.0.9-x64.exe") -ArgumentList "/S" -PassThru
+          if (-not $setup.WaitForExit(90000) -or $setup.ExitCode -ne 0) {
+            throw "The 0.0.9 installer did not complete successfully"
+          }
+      - name: Verify automatic download, installation, and saved settings
+        run: node packaging/verify_windows_update.cjs
