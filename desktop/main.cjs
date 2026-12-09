@@ -111,7 +111,10 @@ function openDashboard() {
     },
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https:\/\/youtu\.be\/[A-Za-z0-9_-]{11}$/.test(url)) void shell.openExternal(url);
+    const target = new URL(url);
+    const googleAuth = target.origin === "https://accounts.google.com" && target.pathname === "/o/oauth2/v2/auth"
+      && /^http:\/\/127\.0\.0\.1:[0-9]+\/flowdesk\/oauth$/.test(target.searchParams.get("redirect_uri") || "");
+    if (googleAuth || /^https:\/\/youtu\.be\/[A-Za-z0-9_-]{11}$/.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, target) => {

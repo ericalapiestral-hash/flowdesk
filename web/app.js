@@ -9,14 +9,18 @@ const labels = {
 };
 const statusLabels = {
   draft: "초안 준비", rendering: "영상 생성 중", ready: "영상 완료",
-  uploading: "업로드 중", uploaded: "비공개 업로드",
+  uploading: "업로드 중", uploaded: "비공개 업로드", scheduled: "공개 예약 완료",
 };
+const kisModes = {paper: "KIS 모의 계좌", real: "KIS 실계좌"};
+const kisOrderStatuses = {sending: "전송 중", pending: "접수", filled: "체결", cancelled: "취소",
+  expired: "만료", rejected: "거절", uncertain: "접수 확인 필요", not_placed: "접수 없음"};
 const formats = {short: "쇼츠 · 9:16", wide: "자막 영상 · 16:9"};
 const topicImages = {
   "직장인을 위한 ETF 입문": "market", "한 달 가계부, 3분으로 시작하기": "desk",
   "하루를 정리하는 생산성 루틴": "studio",
 };
 const clock = new Intl.DateTimeFormat("ko-KR", {timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23"});
+const clockSeconds = new Intl.DateTimeFormat("ko-KR", {timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"});
 const shortDate = new Intl.DateTimeFormat("ko-KR", {timeZone: "Asia/Seoul", month: "numeric", day: "numeric"});
 const dayDate = new Intl.DateTimeFormat("ko-KR", {timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", weekday: "short"});
 const numbers = new Intl.NumberFormat("ko-KR", {maximumFractionDigits: 0});
@@ -171,9 +175,10 @@ function stockPage() {
   const trades = portfolio.trades.slice(-20).reverse().map((trade) => `<tr><td>${trade.date}</td>
     <td>${pill(trade.side === "buy" ? "모의 매수" : "모의 매도", trade.side === "buy" ? "active" : "neutral")}</td>
     <td>${numbers.format(trade.shares)}주</td><td>${money(trade.price)}</td></tr>`).join("");
-  return `${heading("주식 자동화", "일별 종가로 이동평균 전략을 모의 실행하고 결과를 확인하세요.",
+  return `${heading("주식 자동화", "KIS 국내주식 자동매매와 종가 기반 모의 전략을 관리하세요.",
     button("종가 가져오기", "file-upload-line", "import", "ghost") +
     button("모의 실행", "play-mini-fill", "run", "primary", 'data-kind="stock"'))}
+    ${brokerPanel()}
     <div class="detail-grid">
       <div class="stack">${chartPanel(true)}
         <section class="panel standard-panel">${panelHead("모의 거래 내역", "종가에서 가상으로 체결된 최근 거래")}
@@ -205,16 +210,81 @@ function stockPage() {
     </div>`;
 }
 
+function kisModeOptions(selected) {
+  return Object.entries(kisModes).map(([value, label]) =>
+    `<option value="${value}"${selected === value ? " selected" : ""}>${label}</option>`).join("");
+}
+
+function brokerMarket() {
+  const {market, owns, orders, mode, symbol} = state.broker;
+  const prices = {idle: "시세 대기", closed: "정규장 거래 대기", stale: "최근 체결 대기", live: "최근 체결", error: "시세 조회 오류"};
+  const items = orders.filter((order) => order.mode === mode).slice(0, 6);
+  return `<div class="live-readout">
+      <div><span>${escapeText(symbol || "종목 미선택")}</span><strong>${market.price ? money(market.price) : "—"}</strong></div>
+      <div>${pill(prices[market.status], market.status === "live" ? "active" : "neutral", market.status === "live")}
+      ${market.at ? `<span>${clockSeconds.format(new Date(market.at))} KST</span>` : ""}<span>전략 보유 ${numbers.format(owns)}주</span></div>
+    </div>
+    ${market.error ? `<p class="form-error">${escapeText(market.error)}</p>` : ""}
+    ${items.length ? `<ul class="activity-list kis-orders">${items.map((order) => `<li>
+      <div><strong>${escapeText(order.symbol)} · ${order.side === "buy" ? "매수" : "매도"} ${order.quantity}주 · ${money(order.price)}</strong>
+      <time>${shortDate.format(new Date(order.created))} ${clock.format(new Date(order.created))} · 체결 ${order.filled}주</time>
+      ${order.error ? `<span class="form-error">${escapeText(order.error)}</span>` : ""}</div>
+      ${pill(kisOrderStatuses[order.status], order.status === "uncertain" || order.status === "rejected" ? "error" : "neutral")}</li>`).join("")}</ul>` : ""}`;
+}
+
+function brokerControls() {
+  const {mode, profiles, enabled, symbol, maxOrderKrw, hasUncertain} = state.broker;
+  const profile = profiles[mode];
+  return `<div class="status-row"><span>${kisModes[mode]}${profile ? ` · 끝자리 ${escapeText(profile)}` : " · 연결 대기"}</span>
+     ${pill(enabled ? "자동매매 작동 중" : "자동매매 중지", enabled ? "active" : "neutral", enabled)}</div>
+    ${hasUncertain ? button("미확인 주문 확인", "information-line", "kis-resolve", "ghost") :
+      enabled ? button("신규 주문 중지", "pause-circle-line", "kis-stop", "ghost") :
+      button("자동매매 시작", "play-mini-fill", "kis-start", "primary", profile && symbol && maxOrderKrw ? "" : "disabled")}`;
+}
+
+function brokerPanel() {
+  const {mode, symbol, maxOrderKrw, shortWindow, longWindow, enabled} = state.broker;
+  const locked = enabled ? "disabled" : "";
+  return `<section class="panel standard-panel integration-panel">
+    ${panelHead("KIS 실시간 시세와 자동매매", "한국투자증권 · 국내주식 KRX",
+      state.localIntegrations ? button("계좌 연결", "links-line", "kis-connect", "ghost sm") : "")}
+    ${state.localIntegrations ? `<div class="settings-grid">
+      <div><div id="kis-market">${brokerMarket()}</div><div id="kis-controls">${brokerControls()}</div></div>
+      <form class="form" data-form="kis-settings">
+        <div class="field-grid">
+          <div class="field"><label for="kis-mode">사용 계좌</label><select id="kis-mode" name="mode" ${locked}>${kisModeOptions(mode)}</select></div>
+          <div class="field"><label for="kis-symbol">종목 코드</label><input id="kis-symbol" name="symbol" value="${escapeText(symbol)}" pattern="[0-9A-Za-z]{6}" maxlength="6" placeholder="6자리" required ${locked}></div>
+        </div>
+        <div class="field"><label for="kis-max">한 주문 최대 금액 (원)</label><input id="kis-max" name="max" type="number" min="1" max="1000000000000" value="${maxOrderKrw || ""}" required ${locked}></div>
+        <div class="field-grid">
+          <div class="field"><label for="kis-short">단기 평균 (분)</label><input id="kis-short" name="short" type="number" min="2" max="28" value="${shortWindow}" required ${locked}></div>
+          <div class="field"><label for="kis-long">장기 평균 (분)</label><input id="kis-long" name="long" type="number" min="3" max="29" value="${longWindow}" required ${locked}></div>
+        </div>
+        <small class="data-description">정규장 연속 거래 시간에 최신 체결가를 5초 간격으로 조회합니다. 확정된 분봉의 이동평균으로 지정가 주문을 판단합니다.</small>
+        <div class="form-footer"><button type="submit" class="button ghost" ${locked}>자동매매 설정 저장</button></div>
+        <span class="form-error" role="alert" hidden></span>
+      </form>
+    </div>` : '<p class="data-description">계좌 연결은 설치된 FlowDesk 앱에서 사용할 수 있습니다.</p>'}
+  </section>`;
+}
+
+function channelPanel() {
+  const {channel, pending, error} = state.youtubeConnection;
+  const actions = state.localIntegrations ? button(channel ? "채널 변경" : "채널 연결", "links-line", "youtube-connect", "ghost sm") : "";
+  return `${panelHead("YouTube 채널", "채널을 연결하면 비공개 업로드와 예약 공개를 사용할 수 있습니다.", actions)}
+    ${channel ? `<div class="status-row"><div><strong>${escapeText(channel.title)}</strong> ${escapeText(channel.handle)}</div>${pill("연결됨", "active", true)}</div>
+       <div class="quick-actions"><a href="#settings" class="button ghost sm">제작 및 공개 예약 설정</a>
+       ${button("연결 해제", "", "youtube-disconnect", "ghost sm")}</div>` :
+       `<p class="data-description">${pending ? "Google 인증 대기 중" : state.localIntegrations ? "연결된 채널이 없습니다." : "채널 연결은 설치된 FlowDesk 앱에서 사용할 수 있습니다."}</p>`}
+    ${error ? `<p class="form-error">${escapeText(error)}</p>` : ""}`;
+}
+
 function youtubePage() {
-  return `${heading("유튜브 스튜디오", "주제로 대본과 설명을 만들고 자막 영상으로 제작하세요.",
+  return `${heading("유튜브 스튜디오", "자막 영상을 만들고 연결된 채널에서 공개를 예약하세요.",
     button("초안 만들기", "add-line", "new-video", "primary"))}
     <div class="stack">
       ${pipeline(state.videos, true)}
-      <section class="panel standard-panel">
-        ${panelHead("YouTube 업로드", "제작이 끝난 MP4를 연결된 채널에 비공개로 올릴 수 있습니다.")}
-        ${state.youtubeConfigured ? pill("인증 정보 설정됨", "active", true) :
-          `<div class="info-box">${icon("links-line")} <span>채널 인증 정보를 추가하면 비공개 업로드를 사용할 수 있습니다. MP4 다운로드는 바로 사용할 수 있습니다.</span></div>`}
-      </section>
+      <section class="panel standard-panel" id="youtube-channel">${channelPanel()}</section>
     </div>`;
 }
 
@@ -238,6 +308,7 @@ function formatOptions(selected) {
 
 function settingsPage() {
   const settings = state.settings;
+  const channel = state.youtubeConnection.channel;
   return `${heading("설정", "매일 실행할 작업과 유튜브 제작 기본값을 설정하세요.")}
     <form class="form" data-form="settings">
       <div class="settings-grid">
@@ -254,6 +325,14 @@ function settingsPage() {
             <div class="field"><label for="defaultTopic">예약 주제</label><input id="defaultTopic" name="defaultTopic" type="text" value="${escapeText(settings.defaultTopic)}" maxlength="65" required></div>
             <div class="field"><label for="defaultFormat">영상 형식</label><select id="defaultFormat" name="defaultFormat">${formatOptions(settings.defaultFormat)}</select></div>
             <label class="toggle-control" for="autoRender">초안 생성 후 MP4 만들기 <input id="autoRender" name="autoRender" type="checkbox" ${settings.autoRender ? "checked" : ""}></label>
+            ${state.localIntegrations ? `<label class="toggle-control" for="autoUpload">완성된 영상을 자동으로 공개 예약 <input id="autoUpload" name="autoUpload" type="checkbox" ${settings.autoUpload ? "checked" : ""} ${channel ? "" : "disabled"}></label>
+              ${channel ? `<small>게시 채널 · ${escapeText(channel.title)}</small>` : '<a class="text-link" href="#youtube">YouTube 채널 연결</a>'}
+              <div class="field"><label for="publishTime">공개 시간 (한국 표준시)</label><input id="publishTime" name="publishTime" type="time" value="${settings.publishTime}" required></div>
+              <div class="field"><label for="youtubeKids">예약 영상의 아동용 콘텐츠 여부</label><select id="youtubeKids" name="youtubeKids">
+                <option value="">선택해 주세요</option><option value="no" ${settings.youtubeKids === false ? "selected" : ""}>아니요</option><option value="yes" ${settings.youtubeKids === true ? "selected" : ""}>예</option>
+              </select></div>
+              <div class="field"><label for="youtubeQueue">자동 게시할 주제 목록</label><textarea id="youtubeQueue" name="youtubeQueue" rows="3" maxlength="5950" placeholder="새 주제를 한 줄에 하나씩 입력하세요.">${escapeText(settings.youtubeQueue.join("\n"))}</textarea>
+              <small>예약 시간이 되면 첫 주제를 제작합니다. YouTube에 예약한 영상은 앱을 닫아도 지정한 시간에 공개됩니다.</small></div>` : ""}
           </div>
         </section>
       </div>
@@ -479,6 +558,20 @@ async function refresh(force = false) {
     const changed = ["activity", "settings", "portfolio"].some((key) => JSON.stringify(previous?.[key]) !== JSON.stringify(next[key]));
     const protectedView = ["stock", "settings"].includes(pageName()) || pageNode.contains(document.activeElement);
     if (force || !previous || (changed && !protectedView && !dialog.open)) renderPage();
+    if ($("#kis-market")) $("#kis-market").innerHTML = brokerMarket();
+    if ($("#kis-controls") && ["mode", "enabled", "hasUncertain", "profiles"].some((key) =>
+      JSON.stringify(previous?.broker?.[key]) !== JSON.stringify(next.broker[key]))) {
+      $("#kis-controls").innerHTML = brokerControls();
+    }
+    if (JSON.stringify(previous?.youtubeConnection) !== JSON.stringify(next.youtubeConnection)) {
+      if ($("#youtube-channel")) $("#youtube-channel").innerHTML = channelPanel();
+      const oauthStatus = $("#oauth-status", dialog);
+      if (oauthStatus && !next.youtubeConnection.pending) {
+        const channel = next.youtubeConnection.channel;
+        oauthStatus.textContent = next.youtubeConnection.error || (channel ? `${channel.title} 채널이 연결됐습니다.` : "연결이 종료됐습니다.");
+        $("#oauth-link", dialog).hidden = true;
+      }
+    }
     if (selectedVideo && dialog.open) {
       const latest = next.videos.find((video) => video.id === selectedVideo);
       const earlier = previous?.videos.find((video) => video.id === selectedVideo);
@@ -531,6 +624,49 @@ function openImport() {
   </form>`);
 }
 
+function openBrokerConnection() {
+  openDialog("한국투자증권 계좌 연결", "KIS Developers에서 발급한 계좌 모드별 앱 키를 입력하세요.", `<form class="form" data-form="kis-connect">
+    <div class="field"><label for="connect-mode">계좌 모드</label><select id="connect-mode" name="mode">${kisModeOptions(state.broker.mode)}</select></div>
+    <div class="field-grid">
+      <div class="field"><label for="kis-account">계좌번호 (앞 8자리)</label><input id="kis-account" name="account" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required></div>
+      <div class="field"><label for="kis-product">계좌 상품코드 (2자리)</label><input id="kis-product" name="product" inputmode="numeric" pattern="[0-9]{2}" maxlength="2" placeholder="01" required></div>
+    </div>
+    <div class="field"><label for="kis-key">앱 키</label><input id="kis-key" name="appKey" type="password" autocomplete="off" maxlength="256" required></div>
+    <div class="field"><label for="kis-secret">앱 보안 키</label><input id="kis-secret" name="appSecret" type="password" autocomplete="off" maxlength="512" required></div>
+    <div class="form-footer"><button class="button primary" type="submit">계좌 확인 및 연결</button></div>
+    <span class="form-error" role="alert" hidden></span>
+  </form>`);
+}
+
+function openBrokerStart() {
+  const {mode, symbol, maxOrderKrw, profiles, activeProfile} = state.broker;
+  openDialog(mode === "real" ? "실계좌 자동매매 시작" : "KIS 모의 자동매매 시작",
+    `${kisModes[mode]} ${escapeText(profiles[mode])} · 종목 ${escapeText(symbol)} · 주문당 최대 ${money(maxOrderKrw)}`,
+    `<form class="form" data-form="kis-start" data-mode="${mode}" data-symbol="${escapeText(symbol)}" data-maximum="${maxOrderKrw}" data-profile="${escapeText(activeProfile)}">
+    <p class="data-description">${mode === "real" ? "지정가 매수·매도 주문이 실제로 증권사에 전송됩니다." : "매수·매도 주문은 KIS 모의 계좌에서 실행됩니다."} 신규 주문 중지 버튼으로 자동매매를 멈출 수 있습니다.</p>
+    <div class="form-footer"><button class="button primary" type="submit">${mode === "real" ? "실계좌 주문 시작" : "모의 계좌 주문 시작"}</button></div>
+    <span class="form-error" role="alert" hidden></span>
+  </form>`);
+}
+
+function openBrokerResolve() {
+  openDialog("미확인 주문 확인", "해당 거래일의 KIS 주문 내역에서 접수 여부를 확인하세요.", `<form class="form" data-form="kis-resolve">
+    <div class="field"><label for="kis-order-number">확인한 주문번호</label><input id="kis-order-number" name="orderNumber" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20"></div>
+    <label class="toggle-control">KIS에서 접수된 주문이 없음을 확인했습니다 <input type="checkbox" name="confirmedAbsent"></label>
+    <div class="form-footer"><button class="button primary" type="submit">확인 결과 저장</button></div>
+    <span class="form-error" role="alert" hidden></span>
+  </form>`);
+}
+
+function openYoutubeConnection() {
+  openDialog("YouTube 채널 연결", "Google Cloud에서 만든 데스크톱 앱 유형의 OAuth 클라이언트를 사용하세요.", `<form class="form" data-form="youtube-connect">
+    <div class="field"><label for="youtube-client">OAuth 클라이언트 ID</label><input id="youtube-client" name="clientId" maxlength="170" autocomplete="off" required></div>
+    <div class="field"><label for="youtube-secret">OAuth 클라이언트 보안 비밀번호</label><input id="youtube-secret" name="clientSecret" type="password" autocomplete="off" maxlength="256" required></div>
+    <div class="form-footer"><button class="button primary" type="submit">Google 인증 준비</button></div>
+    <span class="form-error" role="alert" hidden></span>
+  </form>`);
+}
+
 function openVideo(id) {
   const video = state.videos.find((item) => item.id === id);
   if (!video) return;
@@ -540,17 +676,24 @@ function openVideo(id) {
   if (video.status === "draft") {
     actions = button("MP4 만들기", "film-line", "render-video", "primary", `data-id="${id}"`);
   }
-  if (["ready", "uploading", "uploaded"].includes(video.status)) {
+  if (["ready", "uploading", "uploaded", "scheduled"].includes(video.status)) {
     media = `<video class="preview-video" src="/media/${id}.mp4" controls preload="metadata" playsinline aria-label="제작 영상"></video>`;
     actions += `<a class="button ghost" href="/media/${id}.mp4" download="${escapeText(video.title)}.mp4">${icon("download-2-line")} MP4 다운로드</a>`;
   }
-  if (video.status === "uploaded") {
+  if (["uploaded", "scheduled"].includes(video.status)) {
     actions += `<a class="button" href="https://youtu.be/${video.youtubeId}" target="_blank" rel="noopener noreferrer">YouTube에서 보기 ${icon("arrow-right-up-line")}</a>`;
   } else if (video.status === "ready" && state.youtubeConfigured) {
-    actions += button("비공개 업로드", "upload-cloud-2-line", "upload-video", "primary", `data-id="${id}"`);
+    if (!video.hasUploadSession || !video.publishAt) {
+      actions += button("비공개 업로드", "upload-cloud-2-line", "upload-video", "ghost", `data-id="${id}"`);
+    }
+    if (state.youtubeConnection.channel && (!video.hasUploadSession || video.publishAt)) {
+      actions += button(video.hasUploadSession ? "예약 업로드 이어서" : "예약 업로드", "calendar-2-line", "schedule-video", "primary", `data-id="${id}"`);
+    }
   }
 
-  const status = `<div class="status-row">${pill(statusLabels[video.status], video.status)}</div>`;
+  const published = video.publishAt ? new Date(video.publishAt) : null;
+  const status = `<div class="status-row">${pill(statusLabels[video.status], video.status)}
+    ${published ? `<span>공개 요청 ${shortDate.format(published)} ${clock.format(published)} KST</span>` : ""}</div>`;
   const message = video.error ? `<p class="form-error" role="alert">${escapeText(video.error)}</p>` : "";
   const scenes = video.scenes.map((scene) => `<li><strong>${escapeText(scene.label)}</strong>${escapeText(scene.text)}</li>`).join("");
   openDialog(escapeText(video.title), formats[video.format], `${status}${message}${media}
@@ -560,15 +703,28 @@ function openVideo(id) {
     ${actions ? `<div class="form-footer">${actions}</div>` : ""}`);
 }
 
-function confirmUpload(id) {
+function confirmUpload(id, scheduled) {
   const video = state.videos.find((item) => item.id === id);
   selectedVideo = undefined;
-  openDialog("YouTube 비공개 업로드", `‘${escapeText(video.title)}’을 인증 정보에 연결된 채널로 전송합니다.`, `<form class="form" data-form="upload" data-id="${id}">
+  const channel = state.youtubeConnection.channel?.title || "인증 정보에 연결된 채널";
+  openDialog(scheduled ? "YouTube 예약 업로드" : "YouTube 비공개 업로드", `‘${escapeText(video.title)}’을 ${escapeText(channel)}로 전송합니다.`, `<form class="form" data-form="upload" data-id="${id}" data-scheduled="${scheduled}" data-channel="${escapeText(state.youtubeConnection.channel?.id)}">
     <div class="field"><label for="kids">아동용 콘텐츠인가요?</label><select id="kids" name="kids" required>
-    <option value="">선택해 주세요</option><option value="no">아니요</option><option value="yes">예</option></select></div>
-    <div class="form-footer"><button class="button primary" type="submit">${icon("upload-cloud-2-line")} 비공개로 전송</button></div>
+    <option value="">선택해 주세요</option><option value="no" ${video.madeForKids === false ? "selected" : ""}>아니요</option><option value="yes" ${video.madeForKids === true ? "selected" : ""}>예</option></select></div>
+    ${scheduled && !video.hasUploadSession ? `<div class="field"><label for="publish-at">공개 시간 (한국 표준시)</label>
+      <input id="publish-at" name="publishAt" type="datetime-local" value="${escapeText(video.publishAt?.slice(0, 16))}" required></div>` : ""}
+    <div class="form-footer"><button class="button primary" type="submit">${icon("upload-cloud-2-line")} ${scheduled ? "공개 예약 전송" : "비공개로 전송"}</button></div>
     <span class="form-error" role="alert" hidden></span>
   </form>`);
+}
+
+async function integrationAction(route, payload, message) {
+  try {
+    await api(route, payload);
+    await refresh(true);
+    toast(message);
+  } catch (error) {
+    toast(error.message, true);
+  }
 }
 
 function toggleMenu(value) {
@@ -635,7 +791,14 @@ document.addEventListener("click", (event) => {
     case "new-video": openNewVideo(); break;
     case "import": openImport(); break;
     case "render-video": requestRender(control); break;
-    case "upload-video": confirmUpload(id); break;
+    case "upload-video": confirmUpload(id, false); break;
+    case "schedule-video": confirmUpload(id, true); break;
+    case "youtube-connect": openYoutubeConnection(); break;
+    case "youtube-disconnect": integrationAction("/api/youtube/disconnect", {}, "채널 연결을 해제했습니다."); break;
+    case "kis-connect": openBrokerConnection(); break;
+    case "kis-start": openBrokerStart(); break;
+    case "kis-stop": integrationAction("/api/kis/enable", {enabled: false}, "신규 주문을 중지했습니다."); break;
+    case "kis-resolve": openBrokerResolve(); break;
     case "close": dialog.close(); break;
     case "check-update": window.flowdeskDesktop.checkForUpdates().then(updateChanged).catch(() => toast("업데이트 상태를 확인하지 못했습니다.", true)); break;
     case "install-update": window.flowdeskDesktop.applyUpdate().then(updateChanged).catch(() => toast("업데이트를 시작하지 못했습니다.", true)); break;
@@ -666,6 +829,11 @@ async function submitForm(form, fields) {
       stockEnabled: fields.has("stockEnabled"), stockTime: read("stockTime"),
       youtubeEnabled: fields.has("youtubeEnabled"), youtubeTime: read("youtubeTime"),
       defaultTopic: read("defaultTopic"), defaultFormat: read("defaultFormat"), autoRender: fields.has("autoRender"),
+      ...(state.localIntegrations ? {
+        autoUpload: fields.has("autoUpload"), publishTime: read("publishTime"),
+        youtubeKids: read("youtubeKids") ? read("youtubeKids") === "yes" : null,
+        youtubeQueue: read("youtubeQueue").split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+      } : {}),
     });
     return "예약 설정을 저장했습니다.";
   }
@@ -683,11 +851,44 @@ async function submitForm(form, fields) {
     if (dialog.open && form.isConnected) openVideo(created.id);
     return "영상 초안을 만들었습니다.";
   }
+  if (formName === "kis-connect") {
+    await api("/api/kis/connect", {mode: read("mode"), account: read("account").trim(), product: read("product").trim(),
+      appKey: read("appKey").trim(), appSecret: read("appSecret").trim()});
+    dialog.close();
+    return "KIS 계좌를 확인하고 연결했습니다.";
+  }
+  if (formName === "kis-settings") {
+    await api("/api/kis/settings", {mode: read("mode"), symbol: read("symbol").toUpperCase(), maxOrderKrw: Number(read("max")),
+      shortWindow: Number(read("short")), longWindow: Number(read("long"))});
+    return "KIS 자동매매 설정을 저장했습니다.";
+  }
+  if (formName === "kis-start") {
+    await api("/api/kis/enable", {enabled: true, confirmed: {
+      mode: form.dataset.mode, symbol: form.dataset.symbol, maxOrderKrw: Number(form.dataset.maximum), profile: form.dataset.profile,
+    }});
+    dialog.close();
+    return "KIS 자동매매를 켰습니다.";
+  }
+  if (formName === "kis-resolve") {
+    await api("/api/kis/resolve", {orderNumber: read("orderNumber"), confirmedAbsent: fields.has("confirmedAbsent")});
+    dialog.close();
+    return "주문 확인 결과를 저장했습니다.";
+  }
+  if (formName === "youtube-connect") {
+    const {url} = await api("/api/youtube/connect", {clientId: read("clientId").trim(), clientSecret: read("clientSecret").trim()});
+    if (dialog.open && form.isConnected) openDialog("Google에서 채널 선택", "Google 창에서 업로드할 YouTube 채널을 선택하세요.",
+      `<p class="data-description" id="oauth-status" role="status">Google 인증을 기다리고 있습니다.</p>
+        <a class="button primary" id="oauth-link" href="${escapeText(url)}" target="_blank" rel="noopener noreferrer">Google에서 계속 ${icon("arrow-right-up-line")}</a>`);
+    return "Google 인증을 준비했습니다.";
+  }
   const id = form.dataset.id;
-  await api(`/api/videos/${id}/upload`, {madeForKids: read("kids") === "yes"});
+  const video = state.videos.find((item) => item.id === id);
+  const scheduled = form.dataset.scheduled === "true";
+  const publishAt = scheduled ? (video.hasUploadSession ? video.publishAt : read("publishAt")) : null;
+  await api(`/api/videos/${id}/upload`, {madeForKids: read("kids") === "yes", publishAt, channelId: form.dataset.channel || null});
   await refresh(true);
   if (dialog.open && form.isConnected) openVideo(id);
-  return "비공개 업로드를 시작했습니다.";
+  return scheduled ? "예약 업로드를 시작했습니다." : "비공개 업로드를 시작했습니다.";
 }
 
 document.addEventListener("submit", async (event) => {

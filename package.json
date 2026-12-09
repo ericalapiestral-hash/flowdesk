@@ -1,7 +1,7 @@
 {
   "name": "flowdesk",
   "productName": "FlowDesk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "주식 모의매매와 유튜브 제작 자동화",
   "author": "FlowDesk",
@@ -45,7 +45,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "FlowDesk-Setup-${version}-${arch}.${ext}"

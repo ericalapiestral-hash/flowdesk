@@ -1,10 +1,8 @@
-import json
 import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from urllib import error, parse, request
 from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont
@@ -27,9 +25,6 @@ TOPICS = [
         "그 작업에 필요한 파일이나 도구를 미리 열어 두세요.",
     ]),
 ]
-
-GOOGLE_UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
-
 
 def make_draft(topic, format_name, notes=""):
     preset = next((entry for entry in TOPICS if entry[0] == topic), None)
@@ -132,66 +127,3 @@ def render_video(video, destination):
         if result.returncode:
             raise RuntimeError("FFmpeg에서 영상을 만들지 못했습니다. 잠시 후 다시 시도하세요.")
         (temp / "video.mp4").replace(destination)
-
-
-def youtube_configured():
-    return all(os.getenv(name) for name in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"))
-
-
-def upload_message(exc, fallback):
-    if isinstance(exc, error.HTTPError):
-        return f"{fallback} (HTTP {exc.code})"
-    return fallback
-
-
-def start_upload(video, path):
-    if not youtube_configured():
-        raise ValueError("YouTube 인증 정보가 설정되어 있지 않습니다.")
-    token_data = parse.urlencode({
-        "client_id": os.environ["YOUTUBE_CLIENT_ID"],
-        "client_secret": os.environ["YOUTUBE_CLIENT_SECRET"],
-        "refresh_token": os.environ["YOUTUBE_REFRESH_TOKEN"], "grant_type": "refresh_token",
-    }).encode()
-    try:
-        with request.urlopen("https://oauth2.googleapis.com/token", data=token_data, timeout=20) as response:
-            token = json.load(response)["access_token"]
-        metadata = json.dumps({
-            "snippet": {"title": video["title"], "description": video["description"], "categoryId": "27"},
-            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": video["madeForKids"]},
-        }).encode()
-        upload = request.Request(f"{GOOGLE_UPLOAD}?uploadType=resumable&part=snippet,status", data=metadata, headers={
-            "Authorization": f"Bearer {token}", "Content-Type": "application/json",
-            "X-Upload-Content-Length": str(path.stat().st_size), "X-Upload-Content-Type": "video/mp4",
-        })
-        with request.urlopen(upload, timeout=20) as response:
-            location = response.headers["Location"]
-            host = parse.urlparse(location)
-            if host.scheme != "https" or host.hostname != "www.googleapis.com":
-                raise RuntimeError("YouTube에서 업로드 주소를 받지 못했습니다.")
-    except (OSError, KeyError, ValueError) as exc:
-        raise RuntimeError(upload_message(exc, "YouTube 업로드를 시작하지 못했습니다.")) from None
-    return location
-
-
-def finish_upload(location, path, resume):
-    size = path.stat().st_size
-    start = 0
-    if resume:
-        status = request.Request(location, method="PUT", data=b"", headers={"Content-Range": f"bytes */{size}"})
-        try:
-            with request.urlopen(status, timeout=30) as response:
-                return json.load(response)["id"]
-        except error.HTTPError as exc:
-            if exc.code != 308:
-                raise
-            received = exc.headers.get("Range")
-            if received:
-                start = int(received.rsplit("-", 1)[-1]) + 1
-    with path.open("rb") as file:
-        file.seek(start)
-        upload = request.Request(location, method="PUT", data=file, headers={
-            "Content-Type": "video/mp4", "Content-Length": str(size - start),
-            "Content-Range": f"bytes {start}-{size - 1}/{size}",
-        })
-        with request.urlopen(upload, timeout=120) as response:
-            return json.load(response)["id"]

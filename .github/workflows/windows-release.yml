@@ -24,6 +24,7 @@ jobs:
           python-version: "3.14"
       - run: npm ci
       - run: python packaging/stage_backend.py
+      - run: ./build/backend/python/python.exe -m unittest discover -s tests
       - run: npm run pack:win
       - run: python packaging/verify_release.py
       - run: ./packaging/smoke_windows.ps1

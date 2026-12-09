@@ -9,15 +9,18 @@ import tempfile
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, time
+from datetime import datetime, time, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from studio import FORMATS, TOPICS, finish_upload, make_draft, render_video, start_upload, youtube_configured
+from kis import BrokerAutomation, KisRejected, KisUnavailable
+from secrets_store import SecretStore
+from studio import FORMATS, TOPICS, make_draft, render_video
 from trading import DEMO_SYMBOL, demo_prices, parse_prices, simulate
+from youtube import YoutubeConnection, finish_upload, legacy_credentials, start_upload
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
@@ -44,9 +47,31 @@ def text_value(value, label, maximum, required=True):
     return value.strip()
 
 
+def publish_datetime(value):
+    if not isinstance(value, str) or len(value) > 40:
+        raise ValueError("예약 공개 시간을 확인하세요.")
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError("예약 공개 시간을 확인하세요.") from None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=SEOUL)
+    return stamp.astimezone(SEOUL)
+
+
+def confirmed_publish(requested, response):
+    if not requested or not isinstance(response, dict):
+        return False
+    try:
+        return publish_datetime(response.get("publishAt")) == publish_datetime(requested)
+    except ValueError:
+        return False
+
+
 class Workspace:
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, *, local=True):
         self.data_dir = data_dir
+        self.local = local
         self.media_dir = data_dir / "media"
         self.media_dir.mkdir(parents=True, exist_ok=True)
         self.path = data_dir / "state.json"
@@ -56,16 +81,29 @@ class Workspace:
             self.state = json.loads(self.path.read_text(encoding="utf-8"))
         else:
             self.state = self.initial_state()
+        self.state["settings"] = {
+            "autoUpload": False, "youtubeQueue": [], "publishTime": "20:00", "youtubeKids": None,
+            **self.state["settings"],
+        }
+        self.secrets = SecretStore(data_dir)
+        self.youtube = YoutubeConnection(self.secrets)
+        self.broker = BrokerAutomation(self, self.secrets, seoul_now)
         retry = []
+        uploads = []
         for video in self.state["videos"]:
             if video["status"] == "rendering":
                 retry.append(video["id"])
             elif video["status"] == "uploading":
-                video["status"] = "ready"
-                video["error"] = "이전 업로드 상태가 확인되지 않았습니다. 이어서 시도할 수 있습니다."
+                if self.local and video.get("uploadChannel"):
+                    uploads.append(video["id"])
+                else:
+                    video["status"] = "ready"
+                    video["error"] = "이전 업로드 상태가 확인되지 않았습니다. 이어서 시도할 수 있습니다."
         self.save()
         for video_id in retry:
             self.workers.submit(self.render, video_id)
+        for video_id in uploads:
+            self.workers.submit(self.upload, video_id)
 
     def initial_state(self):
         now = seoul_now()
@@ -101,16 +139,20 @@ class Workspace:
 
     def snapshot(self):
         with self.lock:
-            data = {k: v for k, v in self.state.items() if k != "datasets"}
+            data = {k: v for k, v in self.state.items() if k not in {"datasets", "broker"}}
             data["datasets"] = [
                 {"symbol": symbol, "count": len(rows), "lastClose": rows[-1]["date"]}
                 for symbol, rows in self.state["datasets"].items()
             ]
             data["videos"] = [
-                {k: v for k, v in video.items() if k != "uploadLocation"}
+                {**{k: v for k, v in video.items() if k != "uploadLocation"},
+                 "hasUploadSession": bool(video.get("uploadLocation"))}
                 for video in self.state["videos"]
             ]
-            data["youtubeConfigured"] = youtube_configured()
+            data["youtubeConnection"] = connection = self.youtube.public_state()
+            data["youtubeConfigured"] = bool(connection["channel"] or legacy_credentials())
+            data["broker"] = self.broker.snapshot()
+            data["localIntegrations"] = self.local
             data["serverTime"] = seoul_now().isoformat()
             return json.dumps(data, ensure_ascii=False).encode()
 
@@ -156,12 +198,12 @@ class Workspace:
     def update_settings(self, payload):
         with self.lock:
             settings = self.state["settings"].copy()
-            for key in ("stockEnabled", "youtubeEnabled", "autoRender"):
+            for key in ("stockEnabled", "youtubeEnabled", "autoRender", "autoUpload"):
                 if key in payload:
                     if type(payload[key]) is not bool:
                         raise ValueError("켜짐 또는 꺼짐을 선택하세요.")
                     settings[key] = payload[key]
-            for key in ("stockTime", "youtubeTime"):
+            for key in ("stockTime", "youtubeTime", "publishTime"):
                 if key in payload:
                     value = payload[key]
                     if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
@@ -188,6 +230,23 @@ class Workspace:
                 if not isinstance(format_name, str) or format_name not in FORMATS:
                     raise ValueError("영상 형식을 선택하세요.")
                 settings["defaultFormat"] = format_name
+            if "youtubeQueue" in payload:
+                queue = payload["youtubeQueue"]
+                if not isinstance(queue, list) or len(queue) > 90:
+                    raise ValueError("예약 제작 주제는 최대 90개까지 입력할 수 있습니다.")
+                settings["youtubeQueue"] = [text_value(topic, "예약 제작 주제", 65) for topic in queue]
+            if "youtubeKids" in payload:
+                kids = payload["youtubeKids"]
+                if kids is not None and type(kids) is not bool:
+                    raise ValueError("아동용 콘텐츠 여부를 선택하세요.")
+                settings["youtubeKids"] = kids
+            if settings["autoUpload"]:
+                channel = self.youtube.public_state()["channel"]
+                if not self.local or not channel or not settings["youtubeEnabled"] or type(settings["youtubeKids"]) is not bool:
+                    raise ValueError("채널 연결, 유튜브 제작 예약과 아동용 콘텐츠 설정이 필요합니다.")
+                if settings.get("autoUploadChannel") != channel["id"] and payload.get("autoUpload") is not True:
+                    raise ValueError("현재 채널의 자동 업로드를 설정에서 다시 켜 주세요.")
+                settings["autoUploadChannel"] = channel["id"]
             keys = ("symbol", "capital", "shortWindow", "longWindow", "allocation")
             if any(settings[key] != self.state["settings"][key] for key in keys):
                 self.state["portfolio"] = simulate(self.state["datasets"][settings["symbol"]], settings)
@@ -202,19 +261,22 @@ class Workspace:
             settings = self.state["settings"]
             renders = []
             for job in JOB_NAMES if kind == "all" else (kind,):
-                if scheduled:
-                    if not settings[f"{job}Enabled"] or now.time() < time.fromisoformat(settings[f"{job}Time"]):
-                        continue
-                    if self.state["lastScheduled"].get(job) == now.date().isoformat():
-                        continue
+                if scheduled and not self.due(job, now):
+                    continue
                 if job == "stock":
                     symbol = settings["symbol"]
                     result = simulate(self.state["datasets"][symbol], settings)
                     self.state["portfolio"] = result
                     self.record("stock", f"{symbol} 종가 기준으로 모의매매를 계산했습니다.")
                 else:
-                    video = self.add_draft(settings["defaultTopic"], settings["defaultFormat"])
-                    if settings["autoRender"]:
+                    scheduled_upload = scheduled and settings["autoUpload"]
+                    topic = settings["youtubeQueue"].pop(0) if scheduled_upload else settings["defaultTopic"]
+                    video = self.add_draft(topic, settings["defaultFormat"])
+                    if scheduled_upload:
+                        channel_id = settings["autoUploadChannel"]
+                        video.update(autoUpload=True, madeForKids=settings["youtubeKids"], uploadChannel=channel_id,
+                                     publishAt=self.next_publish_time(now, channel_id).isoformat())
+                    if scheduled_upload or settings["autoRender"]:
                         video["status"] = "rendering"
                         renders.append(video["id"])
                 self.state["lastRuns"][job] = now.isoformat()
@@ -224,15 +286,38 @@ class Workspace:
             for video_id in renders:
                 self.workers.submit(self.render, video_id)
 
+    def next_publish_time(self, now, channel):
+        at = datetime.combine(now.date(), time.fromisoformat(self.state["settings"]["publishTime"]), SEOUL)
+        used = {video["publishAt"] for video in self.state["videos"]
+                if video.get("uploadChannel") == channel and video.get("publishAt")}
+        while at <= now or at.isoformat() in used:
+            at += timedelta(days=1)
+        return at
+
+    def due(self, job, now):
+        settings = self.state["settings"]
+        if not settings[f"{job}Enabled"] or now.time() < time.fromisoformat(settings[f"{job}Time"]):
+            return False
+        if self.state["lastScheduled"].get(job) == now.date().isoformat():
+            return False
+        if job == "youtube" and settings["autoUpload"]:
+            channel = self.youtube.public_state()["channel"]
+            return self.local and bool(settings["youtubeQueue"] and channel and channel["id"] == settings.get("autoUploadChannel"))
+        return True
+
+    def disconnect_youtube(self):
+        with self.lock:
+            self.youtube.disconnect()
+            self.state["settings"]["autoUpload"] = False
+            self.state["settings"].pop("autoUploadChannel", None)
+            self.save()
+
     def schedule(self):
         while True:
             try:
                 with self.lock:
                     now = seoul_now()
-                    settings = self.state["settings"]
-                    due = any(settings[f"{job}Enabled"] and now.time() >= time.fromisoformat(settings[f"{job}Time"])
-                              and self.state["lastScheduled"].get(job) != now.date().isoformat() for job in JOB_NAMES)
-                    if due:
+                    if any(self.due(job, now) for job in JOB_NAMES):
                         self.run("all", scheduled=True)
             except Exception:
                 LOGGER.exception("Scheduler failed")
@@ -269,28 +354,51 @@ class Workspace:
                 self.record("youtube", f"‘{video['title']}’ 영상 생성에 실패했습니다.", "error")
                 self.save()
         else:
+            upload_ready = False
             with self.lock:
                 video["status"] = "ready"
                 self.record("youtube", f"‘{video['title']}’ MP4를 만들었습니다.")
+                if self.local and video.get("autoUpload") and self.state["settings"]["autoUpload"]:
+                    try:
+                        upload_ready = self.prepare_upload(video, video["madeForKids"], video["publishAt"])
+                    except (ValueError, RuntimeError) as exc:
+                        video["error"] = str(exc)
                 self.save()
+            if upload_ready:
+                self.upload(video_id)
 
-    def queue_upload(self, video_id, made_for_kids):
-        if not youtube_configured():
-            raise ValueError("YouTube 인증 정보를 먼저 설정하세요.")
-        if type(made_for_kids) is not bool:
-            raise ValueError("아동용 콘텐츠 여부를 선택하세요.")
+    def queue_upload(self, video_id, made_for_kids, publish_at=None, confirmed_channel=None):
         with self.lock:
             video = self.find_video(video_id)
-            if video["status"] == "uploading":
-                return
-            if video["status"] != "ready":
-                raise ValueError("MP4 생성 완료 후 업로드할 수 있습니다.")
-            if video.get("uploadLocation") and video["madeForKids"] != made_for_kids:
-                raise ValueError("업로드 재시도에는 처음 선택한 아동용 콘텐츠 설정이 적용됩니다.")
-            video.update(status="uploading", madeForKids=made_for_kids)
-            video.pop("error", None)
-            self.save()
-            self.workers.submit(self.upload, video_id)
+            if self.prepare_upload(video, made_for_kids, publish_at, confirmed_channel):
+                self.save()
+                self.workers.submit(self.upload, video_id)
+
+    def prepare_upload(self, video, made_for_kids, publish_at, confirmed_channel=None):
+        if type(made_for_kids) is not bool:
+            raise ValueError("아동용 콘텐츠 여부를 선택하세요.")
+        if video["status"] == "uploading":
+            return False
+        if video["status"] != "ready":
+            raise ValueError("MP4 생성 완료 후 업로드할 수 있습니다.")
+        channel = self.youtube.public_state()["channel"]
+        expected = video.get("uploadChannel") or (channel["id"] if channel else None)
+        if confirmed_channel is not None and confirmed_channel != expected:
+            raise ValueError("연결된 채널이 바뀌었습니다. 업로드를 다시 확인해 주세요.")
+        if publish_at and (not self.local or not expected):
+            raise ValueError("예약 공개를 위해 데스크톱 앱에서 YouTube 채널을 연결하세요.")
+        if video.get("uploadLocation"):
+            if video["madeForKids"] != made_for_kids or video.get("publishAt") != publish_at:
+                raise ValueError("이어 올리기에는 처음 선택한 업로드 설정이 적용됩니다.")
+        elif publish_at:
+            stamp = publish_datetime(publish_at)
+            if stamp <= seoul_now():
+                raise ValueError("현재보다 나중인 공개 시간을 입력하세요.")
+            publish_at = stamp.isoformat()
+        self.youtube.credentials_for(expected)
+        video.update(status="uploading", madeForKids=made_for_kids, uploadChannel=expected, publishAt=publish_at)
+        video.pop("error", None)
+        return True
 
     def upload(self, video_id):
         with self.lock:
@@ -299,12 +407,14 @@ class Workspace:
         path = self.media_dir / f"{video_id}.mp4"
         try:
             resuming = bool(location)
+            credentials = self.youtube.credentials_for(video.get("uploadChannel"))
             if not location:
-                location = start_upload(video, path)
+                location = start_upload(video, path, credentials)
                 with self.lock:
                     video["uploadLocation"] = location
                     self.save()
-            youtube_id = finish_upload(location, path, resuming)
+            uploaded = finish_upload(location, path, resuming)
+            youtube_id = uploaded.get("id")
             if not isinstance(youtube_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", youtube_id):
                 raise RuntimeError("YouTube에서 영상 ID를 받지 못했습니다.")
         except Exception as exc:
@@ -321,13 +431,26 @@ class Workspace:
                 self.save()
         else:
             with self.lock:
-                video.update(status="uploaded", youtubeId=youtube_id)
+                confirmed = confirmed_publish(video.get("publishAt"), uploaded.get("status"))
+                video.update(status="scheduled" if confirmed else "uploaded", youtubeId=youtube_id)
                 video.pop("uploadLocation", None)
-                self.record("youtube", f"‘{video['title']}’ 영상을 비공개로 업로드했습니다.")
+                if confirmed:
+                    self.record("youtube", f"‘{video['title']}’ 영상의 YouTube 공개를 예약했습니다.")
+                elif video.get("publishAt"):
+                    video["error"] = "영상은 업로드됐지만 공개 예약을 확인하지 못했습니다. YouTube Studio에서 확인하세요."
+                    self.record("youtube", f"‘{video['title']}’ 영상의 공개 예약을 확인하지 못했습니다.", "error")
+                else:
+                    self.record("youtube", f"‘{video['title']}’ 영상을 비공개로 업로드했습니다.")
                 self.save()
 
 
 class Handler(BaseHTTPRequestHandler):
+    def local_connector(self):
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        permitted = re.fullmatch(r"(?:127\.0\.0\.1|localhost)(?::[0-9]+)?", host)
+        return self.server.workspace.local and bool(permitted) and (not origin or origin == f"http://{host}")
+
     def authorized(self):
         if not DESKTOP_TOKEN:
             return True
@@ -426,6 +549,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         workspace = self.server.workspace
         path = urlsplit(self.path).path
+        if path.startswith(("/api/kis/", "/api/youtube/")) and not self.local_connector():
+            self.json_reply(403, {"error": "증권사와 채널은 로컬 FlowDesk 앱에서 연결하세요."})
+            return
         try:
             length = int(self.headers.get("Content-Length", 0))
             if not 0 < length <= 1_100_000:
@@ -442,16 +568,29 @@ class Handler(BaseHTTPRequestHandler):
                 workspace.import_prices(payload)
             elif path == "/api/videos":
                 result.update(workspace.create_draft(payload))
+            elif path == "/api/youtube/connect":
+                result["url"] = workspace.youtube.begin(payload)
+            elif path == "/api/youtube/disconnect":
+                workspace.disconnect_youtube()
+            elif path == "/api/kis/connect":
+                workspace.broker.connect(payload)
+            elif path == "/api/kis/settings":
+                workspace.broker.update(payload)
+            elif path == "/api/kis/enable":
+                workspace.broker.set_enabled(payload)
+            elif path == "/api/kis/resolve":
+                workspace.broker.resolve(payload)
             elif (video := re.fullmatch(r"/api/videos/([a-f0-9]{32})/(render|upload)", path)):
                 if video[2] == "render":
                     workspace.queue_render(video[1])
                 else:
-                    workspace.queue_upload(video[1], payload.get("madeForKids"))
+                    workspace.queue_upload(video[1], payload.get("madeForKids"), payload.get("publishAt"),
+                                           payload.get("channelId"))
             else:
                 raise FileNotFoundError
         except (json.JSONDecodeError, UnicodeError):
             self.json_reply(400, {"error": "입력 형식을 확인하세요."})
-        except ValueError as exc:
+        except (KisRejected, KisUnavailable, ValueError, RuntimeError) as exc:
             self.json_reply(400, {"error": str(exc)})
         except FileNotFoundError:
             self.json_reply(404, {"error": "항목을 찾을 수 없습니다."})
@@ -470,9 +609,13 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
-        server.workspace = Workspace(args.data)
+        local = server.server_address[0] == "127.0.0.1"
+        server.workspace = Workspace(args.data, local=local)
         scheduler = threading.Thread(target=server.workspace.schedule, daemon=True)
         scheduler.start()
+        if local:
+            trading_worker = threading.Thread(target=server.workspace.broker.run, daemon=True)
+            trading_worker.start()
         LOGGER.info("FlowDesk listening on %s:%s", *server.server_address)
         if DESKTOP_TOKEN:
             def stop_with_parent():
