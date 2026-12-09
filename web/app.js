@@ -1,0 +1,719 @@
+"use strict";
+
+const $ = (selector, parent = document) => parent.querySelector(selector);
+const pageNode = $("#page");
+const dialog = $("#dialog");
+const labels = {
+  dashboard: "대시보드", stock: "주식 자동화", youtube: "유튜브 스튜디오",
+  activity: "실행 기록", settings: "설정",
+};
+const statusLabels = {
+  draft: "초안 준비", rendering: "영상 생성 중", ready: "영상 완료",
+  uploading: "업로드 중", uploaded: "비공개 업로드",
+};
+const formats = {short: "쇼츠 · 9:16", wide: "자막 영상 · 16:9"};
+const topicImages = {
+  "직장인을 위한 ETF 입문": "market", "한 달 가계부, 3분으로 시작하기": "desk",
+  "하루를 정리하는 생산성 루틴": "studio",
+};
+const clock = new Intl.DateTimeFormat("ko-KR", {timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23"});
+const shortDate = new Intl.DateTimeFormat("ko-KR", {timeZone: "Asia/Seoul", month: "numeric", day: "numeric"});
+const dayDate = new Intl.DateTimeFormat("ko-KR", {timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", weekday: "short"});
+const numbers = new Intl.NumberFormat("ko-KR", {maximumFractionDigits: 0});
+let state = null;
+let range = 30;
+let chartObserver;
+let selectedVideo;
+let toastTimer;
+let refreshing = false;
+let readActivity = null;
+let desktopUpdate = null;
+
+function escapeText(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (match) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[match]));
+}
+
+function icon(name) {
+  return `<i class="ri-${name}" aria-hidden="true"></i>`;
+}
+
+function colorIcon(name, color) {
+  return `<span class="color-icon ${color}">${icon(name)}</span>`;
+}
+
+function pageName() {
+  const name = window.location.hash.slice(1);
+  return Object.hasOwn(labels, name) ? name : "dashboard";
+}
+
+function money(amount) {
+  return "₩" + numbers.format(amount);
+}
+
+function percent(amount) {
+  return `${amount > 0 ? "+" : ""}${amount.toFixed(2)}%`;
+}
+
+function panelHead(title, description = "", action = "") {
+  return `<div class="panel-head"><div><h2>${title}</h2>${description ? `<p>${description}</p>` : ""}</div>${action}</div>`;
+}
+
+function heading(title, description, actions = "") {
+  return `<div class="page-head"><div><h1>${title}</h1><p>${description}</p></div><div class="heading-actions">${actions}</div></div>`;
+}
+
+function dateLabel() {
+  return `<span class="date-label">${icon("calendar-2-line")}${dayDate.format(new Date(state.serverTime))}</span>`;
+}
+
+function button(label, image, action, classes = "", extra = "") {
+  return `<button type="button" class="button ${classes}" data-action="${action}" ${extra}>${image ? icon(image) : ""}${label}</button>`;
+}
+
+function pill(label, style, dot = false) {
+  return `<span class="pill ${style}">${dot ? '<span class="dot"></span>' : ""}${label}</span>`;
+}
+
+function stat(label, image, color, value, foot, style = "") {
+  return `<article class="panel stat"><div class="stat-top">${colorIcon(image, color)}${label}</div>
+      <div class="stat-number ${style}">${value}</div><div class="stat-foot">${foot}</div></article>`;
+}
+
+function inRange(history) {
+  const last = Date.parse(history.at(-1).date);
+  const limit = last - (range - 1) * 86_400_000;
+  return history.filter((point) => Date.parse(point.date) >= limit);
+}
+
+function chartPanel(standard = false) {
+  const portfolio = state.portfolio;
+  const data = inRange(portfolio.history);
+  const delta = 100 * (data.at(-1).value / data[0].value - 1);
+  const choices = [7, 30, 90].map((days) => `<button type="button" data-action="range" data-days="${days}" aria-pressed="${range === days}">${days}일</button>`).join("");
+  const switcher = `<div class="range-switch" role="group" aria-label="차트 기간">${choices}</div>`;
+  return `<article class="panel chart-panel ${standard ? "standard-panel" : ""}">
+    ${panelHead("포트폴리오 추이", "모의 투자 자산의 일별 변화", switcher)}
+    <div class="chart-summary"><strong>${money(portfolio.value)}</strong>
+    <span class="gain ${delta < 0 ? "negative" : ""}" aria-label="선택 기간 수익률">${percent(delta)}</span></div>
+    <div class="chart-plot"><canvas tabindex="0" role="img" aria-label="최근 ${range}일 모의 자산 추이. 좌우 방향키로 값을 확인할 수 있습니다."></canvas><div class="chart-tooltip" aria-live="polite" hidden></div></div>
+    <div class="chart-footer"><span><i class="chart-line"></i>모의 자산</span><span>시작 자산 <b>${money(portfolio.capital)}</b></span></div>
+  </article>`;
+}
+
+function automationItem(label, kind, image, color) {
+  const enabled = state.settings[kind + "Enabled"];
+  return `<div class="automation-item">${colorIcon(image, color)}
+    <div><h3>${label}</h3><p>${icon("time-line")} ${enabled ? "매일 " + state.settings[kind + "Time"] : "일시 정지"}</p></div>
+    ${enabled ? pill("예약됨", "active", true) : pill("꺼짐", "neutral")}</div>`;
+}
+
+function automationPanel() {
+  const today = state.serverTime.slice(0, 10);
+  const next = ["stock", "youtube"].filter((kind) => state.settings[kind + "Enabled"]).map((kind) => {
+    const time = state.settings[kind + "Time"];
+    const tomorrow = state.lastScheduled[kind] === today;
+    return {label: kind === "stock" ? "주식 모의매매" : "유튜브 콘텐츠", time, tomorrow};
+  }).sort((a, b) => Number(a.tomorrow) - Number(b.tomorrow) || a.time.localeCompare(b.time))[0];
+  const schedule = next ? `<span>${next.label}</span><strong>${next.tomorrow ? "내일" : "오늘"} ${next.time}</strong>` :
+    '<span>예약된 작업 없음</span>';
+  return `<section class="panel automation-panel">
+    ${panelHead("자동화 현황", "작업별 실행 상태와 예약 시간", `<a href="#settings" class="icon-button" aria-label="자동화 설정">${icon("settings-3-line")}</a>`)}
+    ${automationItem("주식 모의매매", "stock", "line-chart-line", "green")}
+    ${automationItem("유튜브 콘텐츠", "youtube", "youtube-line", "peach")}
+    <div class="upcoming"><span class="upcoming-label">${icon("calendar-2-line")} 다음 예약</span><div>${schedule}</div></div>
+    <div class="automation-footer"><span>${icon("time-line")} 한국 표준시</span><a href="#settings" class="text-link">예약 관리 ${icon("arrow-right-line")}</a></div>
+  </section>`;
+}
+
+function pipeline(videos, full = false) {
+  const rows = videos.map((video) => {
+    const image = Object.hasOwn(topicImages, video.topic) ? topicImages[video.topic] : "studio";
+    return `<tr><td><button type="button" class="video-name" data-action="video" data-id="${video.id}">
+        <img class="video-thumb thumb-${image}" src="/assets/${image}.jpg" alt="" width="53" height="32">
+        <span>${escapeText(video.title)}</span></button></td>
+      <td>${formats[video.format]}</td><td>${pill(statusLabels[video.status], video.status)}</td>
+      <td><time datetime="${video.created}">${shortDate.format(new Date(video.created))} ${clock.format(new Date(video.created))}</time></td>
+      <td><button type="button" class="icon-button video-action" aria-label="${escapeText(video.title)} 상세 보기" data-action="video" data-id="${video.id}">${icon("arrow-right-s-line")}</button></td></tr>`;
+  }).join("");
+  const action = full ? "" : `<a href="#youtube" class="button ghost sm">스튜디오 열기 ${icon("arrow-right-up-line")}</a>`;
+  return `<section class="panel pipeline-panel">
+    ${panelHead("유튜브 제작 대기열", "초안과 영상의 진행 상태를 확인하세요.", action)}
+    ${rows ? `<div class="table-wrap"><table class="queue-table"><thead><tr><th scope="col">콘텐츠</th><th scope="col">형식</th><th scope="col">상태</th><th scope="col">생성 시간</th><th scope="col">보기</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>` : '<p class="empty">아직 제작 중인 콘텐츠가 없습니다.</p>'}
+  </section>`;
+}
+
+function dashboard() {
+  const portfolio = state.portfolio;
+  const drafts = state.videos.filter((video) => video.status === "draft").length;
+  const completed = state.activity.filter((entry) => entry.status === "success").length;
+  const recent = state.activity[0] ? clock.format(new Date(state.activity[0].at)) : "기록 없음";
+  const totalClass = portfolio.return < 0 ? "negative" : "positive";
+  const stats = [
+    stat("모의 포트폴리오", "wallet-3-line", "green", money(portfolio.value), portfolio.symbol === "DEMO" ? "샘플 데이터 · 원화" : `${escapeText(portfolio.symbol)} · 원화`),
+    stat("누적 수익률", "line-chart-line", "blue", percent(portfolio.return), "시작 자산 대비", totalClass),
+    stat("영상 초안", "vidicon-line", "peach", `${drafts}<sub>개</sub>`, `전체 콘텐츠 ${state.videos.length}개`),
+    stat("최근 완료 작업", "flashlight-line", "purple", `${completed}<sub>회</sub>`, `최근 실행 ${recent}`),
+  ].join("");
+  return `${heading("자동화 대시보드", "주식 전략과 유튜브 콘텐츠 제작을 한 곳에서 운영하세요.",
+    dateLabel() + button("지금 실행", "play-mini-fill", "run", "primary", 'data-kind="all"'))}
+    <section class="stats-grid" aria-label="주요 지표">${stats}</section>
+    <div class="main-grid">${chartPanel()}${automationPanel()}</div>
+    ${pipeline(state.videos.slice(0, 3))}`;
+}
+
+function stockPage() {
+  const portfolio = state.portfolio;
+  const source = portfolio.symbol === "DEMO" ? "DEMO · 샘플 종가" : escapeText(portfolio.symbol) + " · 사용자 CSV";
+  const options = state.datasets.map(({symbol}) => `<option value="${escapeText(symbol)}"${symbol === portfolio.symbol ? " selected" : ""}>${escapeText(symbol === "DEMO" ? "DEMO (샘플)" : symbol)}</option>`).join("");
+  const trades = portfolio.trades.slice(-20).reverse().map((trade) => `<tr><td>${trade.date}</td>
+    <td>${pill(trade.side === "buy" ? "모의 매수" : "모의 매도", trade.side === "buy" ? "active" : "neutral")}</td>
+    <td>${numbers.format(trade.shares)}주</td><td>${money(trade.price)}</td></tr>`).join("");
+  return `${heading("주식 자동화", "일별 종가로 이동평균 전략을 모의 실행하고 결과를 확인하세요.",
+    button("종가 가져오기", "file-upload-line", "import", "ghost") +
+    button("모의 실행", "play-mini-fill", "run", "primary", 'data-kind="stock"'))}
+    <div class="detail-grid">
+      <div class="stack">${chartPanel(true)}
+        <section class="panel standard-panel">${panelHead("모의 거래 내역", "종가에서 가상으로 체결된 최근 거래")}
+          ${trades ? `<div class="table-wrap"><table class="queue-table"><thead><tr><th>날짜</th><th>거래</th><th>수량</th><th>종가</th></tr></thead><tbody>${trades}</tbody></table></div>` : '<p class="empty">현재 설정으로 체결된 모의 거래가 없습니다.</p>'}
+        </section>
+      </div>
+      <div class="stack">
+        <section class="panel standard-panel">${panelHead("전략 설정", "단기·장기 이동평균과 투자 비중을 설정하세요.")}
+          <form class="form" data-form="strategy">
+            <div class="field"><label for="symbol">가격 데이터</label><select id="symbol" name="symbol">${options}</select></div>
+            <div class="field"><label for="capital">시작 자산 (원)</label><input id="capital" name="capital" type="number" value="${state.settings.capital}" min="1000" max="1000000000000" required></div>
+            <div class="field-grid">
+              <div class="field"><label for="shortWindow">단기 평균 (거래일)</label><input id="shortWindow" name="shortWindow" type="number" value="${state.settings.shortWindow}" min="2" max="60" required></div>
+              <div class="field"><label for="longWindow">장기 평균 (거래일)</label><input id="longWindow" name="longWindow" type="number" value="${state.settings.longWindow}" min="3" max="250" required></div>
+            </div>
+            <div class="field"><label for="allocation">매수 비중 (%)</label><input id="allocation" name="allocation" type="number" value="${state.settings.allocation}" min="1" max="100" required></div>
+            <div class="form-footer"><button class="button primary" type="submit">저장하고 계산</button></div>
+            <span class="form-error" role="alert" hidden></span>
+          </form>
+        </section>
+        <section class="panel standard-panel">${panelHead("데이터와 보유 현황")}
+          <div class="status-row"><span>사용 데이터</span><strong>${source}</strong></div>
+          <div class="status-row"><span>마지막 종가</span><strong>${portfolio.lastClose}</strong></div>
+          <div class="status-row"><span>보유 수량</span><strong>${numbers.format(portfolio.shares)}주</strong></div>
+          <div class="status-row"><span>모의 현금</span><strong>${money(portfolio.cash)}</strong></div>
+          <div class="info-box">${icon("information-line")} <span>수수료와 세금 없이 계산한 모의 결과입니다. 실제 증권 계좌에는 주문이 전송되지 않습니다.</span></div>
+        </section>
+      </div>
+    </div>`;
+}
+
+function youtubePage() {
+  return `${heading("유튜브 스튜디오", "주제로 대본과 설명을 만들고 자막 영상으로 제작하세요.",
+    button("초안 만들기", "add-line", "new-video", "primary"))}
+    <div class="stack">
+      ${pipeline(state.videos, true)}
+      <section class="panel standard-panel">
+        ${panelHead("YouTube 업로드", "제작이 끝난 MP4를 연결된 채널에 비공개로 올릴 수 있습니다.")}
+        ${state.youtubeConfigured ? pill("인증 정보 설정됨", "active", true) :
+          `<div class="info-box">${icon("links-line")} <span>채널 인증 정보를 추가하면 비공개 업로드를 사용할 수 있습니다. MP4 다운로드는 바로 사용할 수 있습니다.</span></div>`}
+      </section>
+    </div>`;
+}
+
+function activityList(entries, limit = entries.length) {
+  if (!entries.length) return '<p class="empty">아직 실행 기록이 없습니다.</p>';
+  return `<ul class="activity-list">${entries.slice(0, limit).map((entry) => `<li>
+    ${colorIcon(entry.kind === "stock" ? "line-chart-line" : "youtube-line", entry.kind === "stock" ? "green" : "peach")}
+    <div><strong>${escapeText(entry.title)}</strong><time datetime="${entry.at}">${shortDate.format(new Date(entry.at))} ${clock.format(new Date(entry.at))}</time></div>
+    ${entry.status === "error" ? pill("실패", "error") : pill("완료", "success")}
+  </li>`).join("")}</ul>`;
+}
+
+function activityPage() {
+  return `${heading("실행 기록", "모의 계산, 초안 생성과 영상 제작 결과를 확인하세요.", dateLabel())}
+    <section class="panel standard-panel">${panelHead("최근 작업")}${activityList(state.activity)}</section>`;
+}
+
+function formatOptions(selected) {
+  return Object.entries(formats).map(([value, label]) => `<option value="${value}"${value === selected ? " selected" : ""}>${label}</option>`).join("");
+}
+
+function settingsPage() {
+  const settings = state.settings;
+  return `${heading("설정", "매일 실행할 작업과 유튜브 제작 기본값을 설정하세요.")}
+    <form class="form" data-form="settings">
+      <div class="settings-grid">
+        <section class="panel standard-panel">${panelHead("주식 모의매매 예약", "선택한 가격 데이터로 전략을 다시 계산합니다.")}
+          <div class="form">
+            <label class="toggle-control" for="stockEnabled">매일 모의매매 실행 <input id="stockEnabled" name="stockEnabled" type="checkbox" ${settings.stockEnabled ? "checked" : ""}></label>
+            <div class="field"><label for="stockTime">실행 시간 (한국 표준시)</label><input id="stockTime" name="stockTime" type="time" value="${settings.stockTime}" required></div>
+          </div>
+        </section>
+        <section class="panel standard-panel">${panelHead("유튜브 제작 예약", "저장한 주제로 매일 새 콘텐츠 초안을 만듭니다.")}
+          <div class="form">
+            <label class="toggle-control" for="youtubeEnabled">매일 초안 생성 <input id="youtubeEnabled" name="youtubeEnabled" type="checkbox" ${settings.youtubeEnabled ? "checked" : ""}></label>
+            <div class="field"><label for="youtubeTime">실행 시간 (한국 표준시)</label><input id="youtubeTime" name="youtubeTime" type="time" value="${settings.youtubeTime}" required></div>
+            <div class="field"><label for="defaultTopic">예약 주제</label><input id="defaultTopic" name="defaultTopic" type="text" value="${escapeText(settings.defaultTopic)}" maxlength="65" required></div>
+            <div class="field"><label for="defaultFormat">영상 형식</label><select id="defaultFormat" name="defaultFormat">${formatOptions(settings.defaultFormat)}</select></div>
+            <label class="toggle-control" for="autoRender">초안 생성 후 MP4 만들기 <input id="autoRender" name="autoRender" type="checkbox" ${settings.autoRender ? "checked" : ""}></label>
+          </div>
+        </section>
+      </div>
+      <div class="info-box">${icon("information-line")} <span>예약은 서버가 실행 중일 때 한국 표준시 기준 하루 한 번 작동합니다. 같은 날 재시작하면 지나간 예약을 처리합니다.</span></div>
+      <div class="form-footer"><button class="button primary" type="submit">설정 저장</button></div>
+      <span class="form-error" role="alert" hidden></span>
+    </form>${window.flowdeskDesktop ? '<section class="panel standard-panel desktop-update" id="desktop-update"></section>' : ""}`;
+}
+
+function renderUpdate() {
+  const panel = $("#desktop-update");
+  if (!panel) return;
+  const { version, status, available, percent } = desktopUpdate || {};
+  const labels = {
+    idle: "앱을 시작할 때와 실행 중에 새 버전을 자동으로 확인합니다.",
+    checking: "GitHub Releases에서 새 버전을 확인하고 있습니다.",
+    current: "최신 버전을 사용하고 있습니다.",
+    downloading: `새 버전 ${escapeText(available)} 다운로드 중 · ${Number(percent) || 0}%`,
+    ready: `새 버전 ${escapeText(available)} 다운로드가 끝났습니다. 앱을 닫으면 설치됩니다.`,
+    restarting: "업데이트를 설치하고 앱을 다시 시작합니다.",
+    error: "업데이트를 확인하거나 다운로드하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    unavailable: "업데이트는 Windows 설치 버전에서 사용할 수 있습니다.",
+  };
+  const action = status === "ready" ? button("재시작 후 설치", "refresh-line", "install-update", "primary sm")
+    : status && status !== "unavailable" ? button("업데이트 확인", "refresh-line", "check-update", "ghost sm",
+      ["checking", "downloading", "restarting"].includes(status) ? "disabled" : "") : "";
+  panel.innerHTML = panelHead("프로그램 업데이트", version ? `현재 버전 ${escapeText(version)}` : "", action)
+    + `<p class="data-description" role="status">${labels[status] || "버전을 확인하고 있습니다."}</p>`;
+}
+
+function updateChanged(update) {
+  if (!update) return;
+  const showNotice = desktopUpdate && desktopUpdate.status !== "ready" && update.status === "ready";
+  desktopUpdate = update;
+  renderUpdate();
+  if (showNotice) toast("새 버전을 받았습니다. 앱을 닫으면 설치됩니다.");
+}
+
+const pages = {dashboard, stock: stockPage, youtube: youtubePage, activity: activityPage, settings: settingsPage};
+
+function renderPage() {
+  if (!state) return;
+  const name = pageName();
+  $("#breadcrumb").textContent = labels[name];
+  document.title = `${labels[name]} · FlowDesk`;
+  for (const link of document.querySelectorAll("[data-page]")) {
+    if (link.dataset.page === name) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  chartObserver?.disconnect();
+  pageNode.innerHTML = pages[name]();
+  pageNode.setAttribute("aria-busy", "false");
+  if ($("canvas", pageNode)) mountChart();
+  renderUpdate();
+}
+
+function mountChart() {
+  const canvas = $("canvas", pageNode);
+  const tooltip = $(".chart-tooltip", pageNode);
+  const context = canvas.getContext("2d");
+  const data = inRange(state.portfolio.history);
+  const values = data.map(({value}) => value);
+  const minimum = Math.min(...values);
+  const maximum = Math.max(...values);
+  const padding = Math.max((maximum - minimum) * 0.22, maximum * 0.012);
+  const floor = minimum - padding;
+  const ceiling = maximum + padding;
+  let points = [];
+  let cursor = -1;
+  const scaleLabel = (value) => {
+    if (value >= 1e9) return `₩${(value / 1e9).toFixed(2)}B`;
+    if (value >= 1e6) return `₩${(value / 1e6).toFixed(maximum - minimum < 1e6 ? 2 : 1)}M`;
+    if (value >= 1e3) return `₩${(value / 1e3).toFixed(maximum - minimum < 1e3 ? 1 : 0)}K`;
+    return money(value);
+  };
+
+  function paint() {
+    const {width, height} = canvas.getBoundingClientRect();
+    if (width <= 0 || height <= 0) return;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    context.scale(ratio, ratio);
+    const left = width < 400 ? 52 : 58;
+    const right = width - 9;
+    const top = 8;
+    const bottom = height - 24;
+    context.font = "11px Pretendard, sans-serif";
+    context.textBaseline = "middle";
+    for (let index = 0; index <= 4; index++) {
+      const fraction = index / 4;
+      const y = top + fraction * (bottom - top);
+      context.fillStyle = "#91a096";
+      context.fillText(scaleLabel(ceiling - fraction * (ceiling - floor)), 0, y);
+      context.beginPath();
+      context.moveTo(left, y);
+      context.lineTo(right, y);
+      context.strokeStyle = "#2b362e";
+      context.stroke();
+    }
+    points = data.map((point, index) => ({
+      x: left + (data.length === 1 ? 0.5 : index / (data.length - 1)) * (right - left),
+      y: bottom - (point.value - floor) / (ceiling - floor) * (bottom - top),
+    }));
+    const first = points[0];
+    const last = points.at(-1);
+    if (points.length > 1) {
+      const fill = context.createLinearGradient(0, top, 0, bottom);
+      fill.addColorStop(0, "rgba(127, 235, 171, .24)");
+      fill.addColorStop(1, "rgba(127, 235, 171, 0)");
+      context.beginPath();
+      context.moveTo(first.x, bottom);
+      for (const point of points) context.lineTo(point.x, point.y);
+      context.lineTo(last.x, bottom);
+      context.closePath();
+      context.fillStyle = fill;
+      context.fill();
+      context.beginPath();
+      context.moveTo(first.x, first.y);
+      for (const point of points.slice(1)) context.lineTo(point.x, point.y);
+      context.strokeStyle = "#83efb5";
+      context.lineWidth = 2;
+      context.lineJoin = "round";
+      context.stroke();
+    }
+    context.fillStyle = "#91a096";
+    const labelCount = Math.min(width < 400 ? 4 : 6, points.length);
+    for (let index = 0; index < labelCount; index++) {
+      const pointIndex = labelCount === 1 ? 0 : Math.round(index / (labelCount - 1) * (points.length - 1));
+      const text = data[pointIndex].date.slice(5).replace("-", "/");
+      const x = Math.min(Math.max(left, points[pointIndex].x - context.measureText(text).width / 2), width - context.measureText(text).width);
+      context.fillText(text, x, height - 8);
+    }
+    const active = points[cursor] || last;
+    if (cursor >= 0) {
+      context.beginPath();
+      context.moveTo(active.x, top);
+      context.lineTo(active.x, bottom);
+      context.setLineDash([4, 4]);
+      context.lineWidth = 1;
+      context.strokeStyle = "#89aa95";
+      context.stroke();
+      context.setLineDash([]);
+    }
+    context.beginPath();
+    context.arc(active.x, active.y, 7, 0, Math.PI * 2);
+    context.fillStyle = "#83efb53c";
+    context.fill();
+    context.beginPath();
+    context.arc(active.x, active.y, 3.5, 0, Math.PI * 2);
+    context.fillStyle = "#a0f7c3";
+    context.fill();
+    tooltip.hidden = cursor < 0;
+    if (cursor >= 0) {
+      tooltip.textContent = `${data[cursor].date}  ${money(data[cursor].value)}`;
+      tooltip.style.left = `${Math.max(0, Math.min(active.x - tooltip.offsetWidth / 2, width - tooltip.offsetWidth))}px`;
+      tooltip.style.top = `${Math.max(0, active.y - 37)}px`;
+    }
+  }
+
+  canvas.addEventListener("pointermove", (event) => {
+    const x = event.clientX - canvas.getBoundingClientRect().left;
+    cursor = points.reduce((best, point, index) => Math.abs(x - point.x) < Math.abs(x - points[best].x) ? index : best, 0);
+    paint();
+  });
+  canvas.addEventListener("pointerleave", () => { cursor = -1; paint(); });
+  canvas.addEventListener("blur", () => { cursor = -1; paint(); });
+  canvas.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const current = cursor < 0 ? (event.key === "ArrowLeft" ? data.length : -1) : cursor;
+    cursor = Math.max(0, Math.min(data.length - 1, current + (event.key === "ArrowLeft" ? -1 : 1)));
+    paint();
+  });
+  chartObserver = new ResizeObserver(paint);
+  chartObserver.observe(canvas);
+  if (document.fonts.status === "loading") document.fonts.ready.then(() => { if (canvas.isConnected) paint(); });
+}
+
+function toast(message, failed = false) {
+  const element = $("#toast");
+  element.textContent = message;
+  element.classList.toggle("error-box", failed);
+  element.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { element.hidden = true; }, 3800);
+}
+
+async function api(path, data) {
+  const options = {cache: "no-store"};
+  if (data !== undefined) Object.assign(options, {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data),
+  });
+  const response = await fetch(path, options);
+  if (!response.headers.get("content-type")?.startsWith("application/json")) {
+    throw new Error("서버 응답을 확인할 수 없습니다.");
+  }
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error || "작업을 완료하지 못했습니다.");
+  return payload;
+}
+
+function updateNotifications() {
+  if (!state) return;
+  $(".notification-dot").hidden = !state.activity.length || state.activity[0].id === readActivity;
+  const menu = $("#notifications");
+  if (!menu.hidden) {
+    menu.innerHTML = `<h2>최근 알림</h2>${activityList(state.activity, 3)}<a class="text-link" href="#activity">실행 기록 보기 ${icon("arrow-right-line")}</a>`;
+  }
+}
+
+async function refresh(force = false) {
+  if (refreshing && !force) return;
+  refreshing = true;
+  const previous = state;
+  try {
+    const next = await api("/api/state");
+    if (state && new Date(state.serverTime) > new Date(next.serverTime)) return;
+    state = next;
+    const engine = $("#engine-caption");
+    engine.innerHTML = '<span class="dot"></span>연결됨';
+    engine.classList.remove("off");
+    const changed = ["activity", "settings", "portfolio"].some((key) => JSON.stringify(previous?.[key]) !== JSON.stringify(next[key]));
+    const protectedView = ["stock", "settings"].includes(pageName()) || pageNode.contains(document.activeElement);
+    if (force || !previous || (changed && !protectedView && !dialog.open)) renderPage();
+    if (selectedVideo && dialog.open) {
+      const latest = next.videos.find((video) => video.id === selectedVideo);
+      const earlier = previous?.videos.find((video) => video.id === selectedVideo);
+      if (latest && (latest.status !== earlier?.status || latest.error !== earlier?.error)) openVideo(latest.id);
+    }
+    updateNotifications();
+  } catch {
+    if (!state) {
+      pageNode.innerHTML = `<div class="loading">워크스페이스에 연결하지 못했습니다. ${button("다시 시도", "refresh-line", "refresh", "ghost sm")}</div>`;
+      pageNode.setAttribute("aria-busy", "false");
+    }
+    const engine = $("#engine-caption");
+    engine.innerHTML = '<span class="dot"></span>연결 끊김';
+    engine.classList.add("off");
+  } finally {
+    refreshing = false;
+  }
+}
+
+function openDialog(title, description, content) {
+  dialog.innerHTML = `<div class="dialog-body">
+    <div class="dialog-head"><div><h2 id="dialog-title">${title}</h2>${description ? `<p>${description}</p>` : ""}</div>
+      <button type="button" class="icon-button" aria-label="닫기" data-action="close">${icon("close-line")}</button></div>
+    ${content}</div>`;
+  dialog.setAttribute("aria-labelledby", "dialog-title");
+  if (!dialog.open) dialog.showModal();
+}
+
+function openNewVideo() {
+  selectedVideo = undefined;
+  openDialog("영상 초안 만들기", "주제와 핵심 내용으로 장면별 자막 대본을 만듭니다.", `<form class="form" data-form="video">
+    <div class="field"><label for="topic">영상 주제</label><input id="topic" name="topic" maxlength="65" placeholder="예: 책상 위를 정리하는 3가지 방법" required autofocus></div>
+    <div class="field"><label for="format">영상 형식</label><select id="format" name="format">${formatOptions(state.settings.defaultFormat)}</select></div>
+    <div class="field"><label for="notes">핵심 내용 (선택)</label><textarea id="notes" name="notes" maxlength="600" placeholder="장면별로 강조할 내용을 한 줄씩 적어 주세요."></textarea>
+    <small>최대 4줄, 한 줄에 150자까지 입력할 수 있습니다.</small></div>
+    <div class="form-footer"><button type="submit" class="button primary">${icon("add-line")} 초안 생성</button></div>
+    <span class="form-error" role="alert" hidden></span>
+  </form>`);
+}
+
+function openImport() {
+  selectedVideo = undefined;
+  openDialog("가격 데이터 가져오기", "원화로 표시된 일별 종가를 추가하세요.", `<form class="form" data-form="import">
+    <div class="field"><label for="import-symbol">종목 코드</label><input id="import-symbol" name="symbol" placeholder="예: 005930" maxlength="15" required autofocus></div>
+    <div class="field"><label for="csv-file">CSV 파일 (선택)</label><input id="csv-file" name="file" type="file" accept=".csv,text/csv"></div>
+    <div class="field"><label for="csv-content">또는 CSV 붙여넣기</label><textarea id="csv-content" name="csv" placeholder="date,close&#10;2026-11-02,68000&#10;2026-11-03,68700"></textarea>
+    <small>UTF-8, 첫 줄 date,close, 날짜 YYYY-MM-DD. 같은 종목을 가져오면 해당 종가 데이터가 교체됩니다.</small></div>
+    <div class="form-footer"><button type="submit" class="button primary">${icon("file-upload-line")} 가져오기</button></div>
+    <span class="form-error" role="alert" hidden></span>
+  </form>`);
+}
+
+function openVideo(id) {
+  const video = state.videos.find((item) => item.id === id);
+  if (!video) return;
+  selectedVideo = id;
+  let actions = "";
+  let media = "";
+  if (video.status === "draft") {
+    actions = button("MP4 만들기", "film-line", "render-video", "primary", `data-id="${id}"`);
+  }
+  if (["ready", "uploading", "uploaded"].includes(video.status)) {
+    media = `<video class="preview-video" src="/media/${id}.mp4" controls preload="metadata" playsinline aria-label="제작 영상"></video>`;
+    actions += `<a class="button ghost" href="/media/${id}.mp4" download="${escapeText(video.title)}.mp4">${icon("download-2-line")} MP4 다운로드</a>`;
+  }
+  if (video.status === "uploaded") {
+    actions += `<a class="button" href="https://youtu.be/${video.youtubeId}" target="_blank" rel="noopener noreferrer">YouTube에서 보기 ${icon("arrow-right-up-line")}</a>`;
+  } else if (video.status === "ready" && state.youtubeConfigured) {
+    actions += button("비공개 업로드", "upload-cloud-2-line", "upload-video", "primary", `data-id="${id}"`);
+  }
+
+  const status = `<div class="status-row">${pill(statusLabels[video.status], video.status)}</div>`;
+  const message = video.error ? `<p class="form-error" role="alert">${escapeText(video.error)}</p>` : "";
+  const scenes = video.scenes.map((scene) => `<li><strong>${escapeText(scene.label)}</strong>${escapeText(scene.text)}</li>`).join("");
+  openDialog(escapeText(video.title), formats[video.format], `${status}${message}${media}
+    <span class="field-title">장면별 대본</span><ul class="script-list">${scenes}</ul>
+    <span class="field-title">영상 설명</span><p class="description">${escapeText(video.description)}</p>
+    ${video.status === "rendering" ? '<p class="empty">자막 영상 제작이 끝나면 이 화면에 표시됩니다.</p>' : ""}
+    ${actions ? `<div class="form-footer">${actions}</div>` : ""}`);
+}
+
+function confirmUpload(id) {
+  const video = state.videos.find((item) => item.id === id);
+  selectedVideo = undefined;
+  openDialog("YouTube 비공개 업로드", `‘${escapeText(video.title)}’을 인증 정보에 연결된 채널로 전송합니다.`, `<form class="form" data-form="upload" data-id="${id}">
+    <div class="field"><label for="kids">아동용 콘텐츠인가요?</label><select id="kids" name="kids" required>
+    <option value="">선택해 주세요</option><option value="no">아니요</option><option value="yes">예</option></select></div>
+    <div class="form-footer"><button class="button primary" type="submit">${icon("upload-cloud-2-line")} 비공개로 전송</button></div>
+    <span class="form-error" role="alert" hidden></span>
+  </form>`);
+}
+
+function toggleMenu(value) {
+  const menu = $("#sidebar");
+  const open = value ?? !menu.classList.contains("menu-open");
+  menu.classList.toggle("menu-open", open);
+  $(".sidebar-shade").hidden = !open;
+  $(".mobile-menu").setAttribute("aria-expanded", String(open));
+}
+
+function toggleNotifications(value) {
+  const menu = $("#notifications");
+  const open = value ?? menu.hidden;
+  menu.hidden = !open;
+  $(".notification-button").setAttribute("aria-expanded", String(open));
+  if (open) readActivity = state?.activity[0]?.id;
+  updateNotifications();
+}
+
+async function runWork(buttonNode) {
+  buttonNode.disabled = true;
+  try {
+    const kind = buttonNode.dataset.kind;
+    await api("/api/run", {kind});
+    await refresh(true);
+    toast({all: "모의매매 계산과 유튜브 초안 생성을 완료했습니다.", stock: "모의매매 계산이 완료됐습니다."}[kind]);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    buttonNode.disabled = false;
+  }
+}
+
+async function requestRender(buttonNode) {
+  const id = buttonNode.dataset.id;
+  buttonNode.disabled = true;
+  try {
+    await api(`/api/videos/${id}/render`, {});
+    await refresh(true);
+    toast("MP4 생성을 시작했습니다.");
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    buttonNode.disabled = false;
+  }
+}
+
+document.addEventListener("click", (event) => {
+  const control = event.target.closest("[data-action]");
+  if (!event.target.closest(".notification-button, #notifications") && !$("#notifications").hidden) toggleNotifications(false);
+  if (!control) return;
+  const {action, days, id} = control.dataset;
+  switch (action) {
+    case "toggle-menu": toggleMenu(); break;
+    case "notifications": toggleNotifications(); break;
+    case "refresh": refresh(true); break;
+    case "range":
+      range = Number(days);
+      renderPage();
+      $(`[data-days="${range}"]`)?.focus({preventScroll: true});
+      break;
+    case "run": runWork(control); break;
+    case "video": openVideo(id); break;
+    case "new-video": openNewVideo(); break;
+    case "import": openImport(); break;
+    case "render-video": requestRender(control); break;
+    case "upload-video": confirmUpload(id); break;
+    case "close": dialog.close(); break;
+    case "check-update": window.flowdeskDesktop.checkForUpdates().then(updateChanged).catch(() => toast("업데이트 상태를 확인하지 못했습니다.", true)); break;
+    case "install-update": window.flowdeskDesktop.applyUpdate().then(updateChanged).catch(() => toast("업데이트를 시작하지 못했습니다.", true)); break;
+  }
+});
+
+dialog.addEventListener("close", () => { selectedVideo = undefined; });
+window.addEventListener("hashchange", () => {
+  toggleMenu(false);
+  toggleNotifications(false);
+  if (dialog.open) dialog.close();
+  renderPage();
+  window.scrollTo(0, 0);
+});
+
+async function submitForm(form, fields) {
+  const read = (name) => fields.get(name);
+  const formName = form.dataset.form;
+  if (formName === "strategy") {
+    await api("/api/settings", {
+      symbol: read("symbol"), capital: Number(read("capital")), allocation: Number(read("allocation")),
+      shortWindow: Number(read("shortWindow")), longWindow: Number(read("longWindow")),
+    });
+    return "전략을 저장하고 모의 결과를 계산했습니다.";
+  }
+  if (formName === "settings") {
+    await api("/api/settings", {
+      stockEnabled: fields.has("stockEnabled"), stockTime: read("stockTime"),
+      youtubeEnabled: fields.has("youtubeEnabled"), youtubeTime: read("youtubeTime"),
+      defaultTopic: read("defaultTopic"), defaultFormat: read("defaultFormat"), autoRender: fields.has("autoRender"),
+    });
+    return "예약 설정을 저장했습니다.";
+  }
+  if (formName === "import") {
+    const file = read("file");
+    if (file.size > 900_000) throw new Error("CSV 파일은 900 KB까지 가져올 수 있습니다.");
+    const source = file.size ? await file.text() : read("csv");
+    await api("/api/prices", {symbol: read("symbol"), csv: source});
+    dialog.close();
+    return "종가를 가져와 모의 결과를 계산했습니다.";
+  }
+  if (formName === "video") {
+    const created = await api("/api/videos", {topic: read("topic"), format: read("format"), notes: read("notes")});
+    await refresh(true);
+    if (dialog.open && form.isConnected) openVideo(created.id);
+    return "영상 초안을 만들었습니다.";
+  }
+  const id = form.dataset.id;
+  await api(`/api/videos/${id}/upload`, {madeForKids: read("kids") === "yes"});
+  await refresh(true);
+  if (dialog.open && form.isConnected) openVideo(id);
+  return "비공개 업로드를 시작했습니다.";
+}
+
+document.addEventListener("submit", async (event) => {
+  const form = event.target;
+  if (!form.matches("[data-form]")) return;
+  event.preventDefault();
+  const submit = $('button[type="submit"]', form);
+  const errorNode = $(".form-error", form);
+  submit.disabled = true;
+  errorNode.hidden = true;
+  try {
+    const message = await submitForm(form, new FormData(form));
+    await refresh(true);
+    toast(message);
+  } catch (error) {
+    errorNode.textContent = error.message;
+    errorNode.hidden = false;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+refresh(true);
+if (window.flowdeskDesktop) {
+  window.flowdeskDesktop.onUpdateState(updateChanged);
+  window.flowdeskDesktop.updateState().then(updateChanged).catch(() => {});
+}
+setInterval(() => { if (!document.hidden) refresh(); }, 3500);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

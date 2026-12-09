@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#121715">
+  <meta name="description" content="주식 모의 전략과 유튜브 콘텐츠 제작을 관리하는 FlowDesk">
+  <title>FlowDesk · 수익 자동화</title>
+  <link rel="icon" href="/favicon.png">
+  <link rel="stylesheet" href="/icons.css">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="사이드 메뉴">
+      <a class="brand" href="#dashboard" aria-label="FlowDesk 대시보드">
+        <span class="brand-mark"><i class="ri-pulse-line" aria-hidden="true"></i></span>
+        <span class="brand-name">FlowDesk<span>.</span><small>수익 자동화 워크스페이스</small></span>
+      </a>
+      <nav class="nav" aria-label="주 메뉴">
+        <div class="nav-group">
+          <span class="nav-label">워크스페이스</span>
+          <a href="#dashboard" data-page="dashboard"><i class="ri-dashboard-line" aria-hidden="true"></i>대시보드</a>
+          <a href="#stock" data-page="stock"><i class="ri-line-chart-line" aria-hidden="true"></i>주식 자동화</a>
+          <a href="#youtube" data-page="youtube"><i class="ri-youtube-line" aria-hidden="true"></i>유튜브 스튜디오</a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">관리</span>
+          <a href="#activity" data-page="activity"><i class="ri-history-line" aria-hidden="true"></i>실행 기록</a>
+          <a href="#settings" data-page="settings"><i class="ri-settings-3-line" aria-hidden="true"></i>설정</a>
+        </div>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="engine">
+          <span class="engine-icon"><i class="ri-cpu-line" aria-hidden="true"></i></span>
+          <div><strong>자동화 엔진</strong><small id="engine-caption"><span class="dot"></span>연결 중</small></div>
+        </div>
+        <div class="timezone"><i class="ri-global-line" aria-hidden="true"></i> 한국 표준시 <span>GMT+9</span></div>
+      </div>
+    </aside>
+    <div class="sidebar-shade" data-action="toggle-menu" hidden></div>
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-button mobile-menu" type="button" aria-label="메뉴" aria-expanded="false" data-action="toggle-menu"><i class="ri-menu-line" aria-hidden="true"></i></button>
+          <div class="breadcrumbs"><span>워크스페이스</span><i class="ri-arrow-right-s-line" aria-hidden="true"></i><strong id="breadcrumb">대시보드</strong></div>
+        </div>
+        <div class="topbar-right">
+          <button class="icon-button notification-button" type="button" aria-label="최근 알림" aria-expanded="false" data-action="notifications"><i class="ri-notification-3-line" aria-hidden="true"></i><span class="notification-dot" hidden></span></button>
+          <span class="topbar-divider"></span>
+          <a class="account" href="#settings"><span class="avatar"><i class="ri-user-3-line" aria-hidden="true"></i></span><span>운영자</span></a>
+        </div>
+        <div id="notifications" class="notifications panel" hidden></div>
+      </header>
+      <main id="page" class="page" aria-busy="true"><div class="loading">워크스페이스를 불러오는 중입니다.</div></main>
+    </div>
+  </div>
+  <dialog id="dialog"></dialog>
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

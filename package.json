@@ -1,0 +1,62 @@
+{
+  "name": "flowdesk",
+  "productName": "FlowDesk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "주식 모의매매와 유튜브 제작 자동화",
+  "author": "FlowDesk",
+  "repository": "https://github.com/ericalapiestral-hash/flowdesk.git",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "desktop": "electron .",
+    "pack:win": "electron-builder --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "electron": "45.6.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "app.flowdesk.desktop",
+    "productName": "FlowDesk",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "desktop/*.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/backend",
+        "to": "backend"
+      }
+    ],
+    "asar": true,
+    "publish": {
+      "provider": "github",
+      "owner": "ericalapiestral-hash",
+      "repo": "flowdesk"
+    },
+    "win": {
+      "icon": "packaging/flowdesk.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "FlowDesk-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "differentialPackage": true,
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

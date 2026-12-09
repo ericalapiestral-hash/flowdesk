@@ -1,0 +1,17 @@
+FlowDesk includes separately packaged third-party components.
+
+FFmpeg is a separate process invoked by FlowDesk. The included Windows FFmpeg
+binary is the Gyan essentials GPL build 9.0.2. See the adjacent FFmpeg license
+and the release page for license and build details.
+FFmpeg upstream source for this version:
+  https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+Corresponding build information, library sources and archive:
+  https://www.gyan.dev/ffmpeg/builds/
+  https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2
+
+Noto Sans CJK KR is distributed under the SIL Open Font License. The license
+file is included next to the font.
+
+The bundled Python runtime, Pillow and tzdata licenses are included under
+resources/backend/python. Electron and Chromium ship with their license files.
+The web assets include the licenses for Pretendard and Remix Icon.
