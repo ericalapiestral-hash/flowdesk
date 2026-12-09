@@ -1,16 +1,19 @@
 """Discover scoped YouTube topics and manage two original Shorts per day."""
 import re
 import unicodedata
+from html import unescape
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta, timezone
 from urllib.parse import urlencode
 
 from youtube import API, access_token, request_json
+from shorts_research import (MIN_VIEWS, in_window, marked_short, observe_covers, production_plan,
+                             profile, subject_terms)
 
 TOPICS = {
-    "game": ("게임", "20", "게임 플레이 팁|게임 업데이트|게임 챌린지"),
+    "game": ("게임", "20", "게임|게임 공략|게임 챌린지|페이커|마인크래프트|로블록스"),
     "meme": ("밈", "23", "유행 밈|요즘 밈|밈 챌린지"),
-    "trend": ("트렌드", "24", "편집 챌린지|착시 챌린지|유행하는 챌린지"),
+    "trend": ("트렌드", "24", "편집 챌린지|착시|댄스 챌린지|챌린지|화면 전환"),
 }
 EXCLUDED_KO = (
     "정치", "정당", "대통령", "국회의원", "국회", "선거", "대선", "총선", "탄핵", "정권",
@@ -33,11 +36,13 @@ SEARCH_EXCLUSIONS = (
     "gambling", "nsfw", "gore",
 )
 POSITIVE_CONTEXT = {
-    "game": re.compile(r"게임|플레이|공략|스피드런|게임팁|gameplay|gaming|speedrun", re.I),
+    "game": re.compile(r"게임|플레이|공략|스피드런|페이커|마인크래프트|로블록스|리그\s*오브\s*레전드|게임팁|gameplay|gaming|speedrun", re.I),
     "meme": re.compile(r"밈|유행어|드립|meme", re.I),
     "trend": re.compile(r"챌린지|편집|착시|유행|challenge|transition", re.I),
 }
 COMMANDS = {
+    "인기 쇼츠 분석": ("scan", None, 0),
+    "요즘 쇼츠 분석": ("scan", None, 0),
     "트렌드 찾기": ("scan", None, 0),
     "오늘 트렌드": ("scan", None, 0),
     "게임 쇼츠 만들기": ("make", "game", 1),
@@ -52,7 +57,7 @@ COMMANDS = {
 LOOKAHEAD = timedelta(hours=24)
 MIN_LEAD = timedelta(minutes=10)
 CHECK_INTERVAL = timedelta(minutes=10)
-CACHE_AGE = timedelta(minutes=30)
+CACHE_AGE = timedelta(hours=4)
 RETRY_INTERVAL = timedelta(minutes=5)
 MAX_ATTEMPTS = 3
 
@@ -100,12 +105,15 @@ def video_duration(value):
 
 def candidate(item, category, now):
     snippet = item.get("snippet") or {}
-    title = " ".join(str(snippet.get("title", "")).split())
-    description = str(snippet.get("description", ""))
+    title = " ".join(unescape(str(snippet.get("title", ""))).split())
+    description = unescape(str(snippet.get("description", "")))
     channel = " ".join(str(snippet.get("channelTitle", "")).split())
     text = " ".join([title, description, channel, *(str(tag) for tag in (snippet.get("tags") or []))])
-    if (not title or not channel or snippet.get("categoryId") != TOPICS[category][1] or blocked(text)
-            or not POSITIVE_CONTEXT[category].search(text) or not re.search(r"[가-힣]", title)):
+    video_id = item.get("id", "")
+    if (not isinstance(video_id, str) or not re.fullmatch(r"[\w-]{11}", video_id, re.ASCII)
+            or not title or not channel or snippet.get("categoryId") != TOPICS[category][1] or blocked(text)
+            or not POSITIVE_CONTEXT[category].search(text) or not re.search(r"[가-힣]", title)
+            or snippet.get("liveBroadcastContent") in {"live", "upcoming"} or not marked_short(snippet, video_id)):
         return None
     try:
         published = datetime.fromisoformat(snippet["publishedAt"].replace("Z", "+00:00"))
@@ -116,8 +124,12 @@ def candidate(item, category, now):
     duration = video_duration((item.get("contentDetails") or {}).get("duration"))
     if not 0 <= age <= 168 or not 1 <= duration <= 180 or views < 1:
         return None
+    thumbnail = (snippet.get("thumbnails") or {}).get("high") or {}
     return {
-        "videoId": item["id"], "category": category, "title": title[:120], "channel": channel[:100],
+        "videoId": video_id, "category": category, "title": title[:120], "channel": channel[:100],
+        "channelId": snippet.get("channelId") or channel[:100], "duration": duration,
+        "terms": subject_terms(title, [str(tag) for tag in (snippet.get("tags") or [])][:12]),
+        "thumbnail": thumbnail.get("url") or "",
         "views": views, "publishedAt": snippet["publishedAt"], "score": views / (12 + age) ** 0.6,
     }
 
@@ -125,29 +137,35 @@ def candidate(item, category, now):
 def discover(credentials, now, category=None):
     token = access_token(credentials)
     matches = {}
-    for name in (category,) if category else TOPICS:
+    categories = (category,) if isinstance(category, str) else (category or TOPICS)
+    for name in categories:
         _, category_id, query = TOPICS[name]
-        response = api_get("search", {
-            "part": "snippet", "type": "video", "order": "viewCount", "maxResults": 15,
+        params = {
+            "part": "snippet", "type": "video", "order": "viewCount", "maxResults": 50,
             "regionCode": "KR", "relevanceLanguage": "ko", "safeSearch": "strict",
             "videoCategoryId": category_id, "videoDuration": "short",
             "publishedAfter": api_time(now - timedelta(days=7)),
             "q": query + " " + " ".join(f"-{term}" for term in SEARCH_EXCLUSIONS),
-        }, token)
-        for item in response.get("items", []):
-            snippet = item.get("snippet") or {}
-            if blocked(" ".join(str(snippet.get(key, "")) for key in ("title", "description", "channelTitle"))):
-                continue
-            video_id = (item.get("id") or {}).get("videoId", "")
-            if isinstance(video_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
-                matches.setdefault(video_id, name)
-    if not matches:
-        return []
-    details = api_get("videos", {"part": "snippet,statistics,contentDetails", "id": ",".join(matches)}, token)
+        }
+        for _ in range(2):
+            response = api_get("search", params.copy(), token)
+            for item in response.get("items", []):
+                snippet = item.get("snippet") or {}
+                if blocked(unescape(" ".join(str(snippet.get(key, "")) for key in ("title", "description", "channelTitle")))):
+                    continue
+                video_id = (item.get("id") or {}).get("videoId", "")
+                if isinstance(video_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+                    matches.setdefault(video_id, name)
+            if not (page := response.get("nextPageToken")) or page == params.get("pageToken"):
+                break
+            params["pageToken"] = page
     results = []
-    for item in details.get("items", []):
-        if (name := matches.get(item.get("id"))) and (result := candidate(item, name, now)):
-            results.append(result)
+    ids = list(matches)
+    for start in range(0, len(ids), 50):
+        details = api_get("videos", {"part": "snippet,statistics,contentDetails", "id": ",".join(ids[start:start + 50])}, token)
+        for item in details.get("items", []):
+            if (name := matches.get(item.get("id"))) and (result := candidate(item, name, now)):
+                results.append(result)
     return sorted(results, key=lambda item: item["score"], reverse=True)
 
 
@@ -161,6 +179,8 @@ def pick_sources(candidates, videos, count):
                     if item["videoId"] not in seen_ids and text_key(item["title"]) not in seen_titles]
         if not eligible:
             break
+        popular = [item for item in eligible if item["views"] >= MIN_VIEWS]
+        eligible = popular or eligible
         item = next((item for item in eligible if item["category"] not in recent_categories), eligible[0])
         picked.append(item)
         seen_ids.add(item["videoId"])
@@ -170,6 +190,36 @@ def pick_sources(candidates, videos, count):
 
 
 STORIES = {
+    "dance": (
+        ("같은 동작, 다른 박자", "손을 드는 똑같은 동작도 어느 박자에 멈추느냐에 따라 느낌이 달라져요."),
+        ("첫 박에 멈추기", "손을 들고 하나", "카운트를 하나, 둘 세면서 첫 박에 손을 들어 멈춰요."),
+        ("둘째 박에 멈추기", "한 박 쉬고 손 들기", "다음에는 첫 박을 비워요. 둘째 박에 같은 손을 들어 보세요."),
+        ("달라진 건 타이밍", "손의 위치는 같아요", "손의 높이는 똑같지만 쉬는 자리가 달라졌죠. 이번에는 두 박을 바꿔 따라 해 보세요."),
+    ),
+    "chat": (
+        ("한 글자로 달라지는 답장", "같은 질문에 답장 한 글자만 바꿔 볼게요."),
+        ("“뭐 해?”라고 물었어요", "첫 답장은 ‘일해’", "친구가 뭐 하냐고 물어요. 첫 답장은 일해, 두 글자예요."),
+        ("두 번째 답장은 ‘일해?’", "물음표 하나 추가", "끝에 물음표 하나를 붙여 보세요. 일해? 이번에는 질문을 돌려줬죠."),
+        ("말투를 바꾼 한 글자", "내용은 그대로, 말끝만 다르게", "두 답장을 소리 내어 읽어 보세요. 물음표 하나로 두 사람의 역할까지 바뀌었어요."),
+    ),
+    "build": (
+        ("세 블록으로 만드는 실루엣", "블록 세 개로 모양을 얼마나 바꿀 수 있을까요?"),
+        ("한 줄로 쌓기", "같은 블록 세 개", "첫 번째에는 같은 블록 세 개를 옆으로 붙여 놓아요."),
+        ("한 칸 위로", "끝 블록 하나만 옮기기", "이번에는 끝 블록을 가운데 블록 위에 올려 보세요."),
+        ("같은 수, 다른 윤곽", "위치 하나가 만든 차이", "블록 수는 여전히 셋이죠. 위치 하나로 납작한 선이 계단 모양으로 바뀌었어요."),
+    ),
+    "reaction": (
+        ("표정이 바뀌는 순간", "표정 두 개를 겹쳐 보면 작은 움직임이 눈에 들어와요."),
+        ("첫 표정을 기억해요", "눈썹과 입꼬리 중 한 곳", "첫 얼굴에서는 눈썹과 입꼬리를 함께 봐 주세요."),
+        ("두 번째 얼굴", "어디가 먼저 움직였을까요?", "두 번째 얼굴이에요. 눈썹과 입꼬리 중 어디가 움직였나요?"),
+        ("눈썹이 먼저", "입꼬리는 같은 높이", "두 얼굴에서 입꼬리는 같은 자리에 있어요. 왼쪽 눈썹만 올라갔죠."),
+    ),
+    "wordgame": (
+        ("다음 단어를 떠올려요", "하나의 단어가 다음 단어를 어디까지 데려갈까요?"),
+        ("첫 단어는 사과", "사과에서 떠오르는 것", "첫 단어는 사과예요. 곧바로 떠오르는 단어 하나를 골라요."),
+        ("제 선택은 나무", "사과가 자라는 곳", "저는 나무를 골랐어요. 사과가 자라는 곳을 떠올렸거든요."),
+        ("나무에서 그늘로", "세 단어를 잇는 나만의 이유", "나무에서 그늘까지 이어졌어요. 같은 사과로 시작한 여러분의 세 단어는 뭔가요?"),
+    ),
     "game": (
         ("조작 하나만 바꿔 보세요", "조작 하나만 바꿔 보면, 어떤 동작이 차이를 만드는지 보여요."),
         ("같은 위치에서 시작", "같은 지점 · 같은 상황", "예를 들어, 두 번 모두 같은 위치와 같은 상황에서 시작해요."),
@@ -203,13 +253,88 @@ STORIES = {
 }
 
 
-def make_short(source):
+def story_theme(category, topic):
+    if category == "game":
+        if re.search(r"반응|리액션|표정", topic):
+            return "reaction"
+        if re.search(r"단어|연상어|끝말잇기", topic):
+            return "wordgame"
+        if re.search(r"건축|블록|마인크래프트|마크\s", topic):
+            return "build"
+        if re.search(r"업데이트|패치", topic):
+            return "update"
+    if category == "trend":
+        if "착시" in topic:
+            return "illusion"
+        if re.search(r"댄스|안무|춤|프리티걸|댄챌|dance|박자", topic, re.I):
+            return "dance"
+    if category == "meme" and re.search(r"채팅|답장|카톡|메시지|단톡", topic):
+        return "chat"
+    return category
+
+
+def planned_short(source, plan, theme):
+    hook, before, after, payoff = STORIES[theme]
+    subject = plan["subject"]
+    style = plan["style"]
+    openings = {
+        "question": ("어디가 달라졌을까요?", "어디가 달라졌는지 한번 찾아보세요."),
+        "comparison": ("두 장면, 한 가지 차이", "두 장면을 나란히 보세요. 한 가지만 바꿀 거예요."),
+        "steps": ("세 컷으로 따라 하기", "세 컷이면 따라 할 수 있어요. 첫 번째부터 볼게요."),
+        "challenge": ("공개 전에 맞혀 보세요", "마지막 장면이 나오기 전에 답을 하나 골라 보세요."),
+        "reveal": (payoff[0], "결과부터 보여드릴게요. 여기까지 어떻게 왔을까요?"),
+        "moment": (hook[0], "눈여겨볼 순간은 딱 하나예요."),
+        "story": (hook[0], hook[1]),
+    }
+    title, opening = openings[style]
+    if theme == "reaction" and style == "question":
+        title, opening = "눈썹일까, 입꼬리일까?", "두 얼굴 사이에서 딱 한 곳이 달라져요. 어디일까요?"
+    elif theme == "wordgame" and style in {"question", "challenge"}:
+        title, opening = "사과 다음은 뭘까요?", "사과에서 시작해요. 다음 단어를 먼저 떠올려 보세요."
+
+    def scene(label, headline, caption, narration, visual):
+        return {"label": label, "headline": headline, "caption": caption, "text": narration,
+                "visual": visual, "kicker": f"{subject} · 오리지널 예시"}
+
+    introduction = f"{subject} 리액션에서 아이디어를 얻은 표정 퀴즈예요." if theme == "reaction" else f"오늘의 소재, {subject}."
+    start = scene("오프닝", title, subject, f"{introduction} {opening}", "result" if style == "reveal" else "hook")
+    first = scene("첫 장면", *before, "before")
+    second = scene("두 번째 장면", *after, "after")
+    end = scene("마무리", *payoff, "result")
+    if style == "steps":
+        for i, beat in enumerate((first, second, end), 1):
+            beat["headline"] = f"{i}. {beat['headline']}"
+    seconds = plan["targetSeconds"]
+    if seconds <= 18:
+        # A three-cut version combines the second observation with the answer.
+        end["text"] = after[2] + " " + payoff[2] if theme == "wordgame" else payoff[2]
+        scenes = [start, first, end]
+    else:
+        scenes = [start, first, second, end]
+        if seconds >= 25:
+            pause = ("답을 정해 보세요", "다음 컷에서 확인", "여기서 잠깐. 어떤 차이를 발견했는지 머릿속에 답을 정해 보세요.")
+            if style in {"steps", "story", "reveal"}:
+                pause = ("첫 장면 다시 보기", before[1], f"처음 장면을 한 번 더 볼게요. {before[2]}")
+            scenes.insert(-1, scene("다시 보기", *pause, "before"))
+        if seconds >= 37:
+            scenes.insert(1, scene("관찰 포인트", hook[0], before[1], hook[1], "source"))
+            scenes.insert(-1, scene("나란히 비교", before[0] + " / " + after[0], after[1],
+                                    f"{before[0]}. 그리고 {after[0]}. 순서대로 다시 보면 어떻게 이어지는지 보여요.", "result"))
+    tag = TOPICS[source["category"]][0]
+    return {
+        "topic": subject, "title": f"{subject} · {title}"[:100], "format": "short", "scenes": scenes,
+        "shortSource": source, "productionPlan": plan, "storyTheme": theme, "categoryId": TOPICS[source["category"]][1],
+        "description": f"{subject}\n{payoff[2]}\n\n참고 소재 · {source['channel']}\nhttps://youtu.be/{source['videoId']}\n\n#Shorts #{tag}",
+    }
+
+
+def make_short(source, plan=None):
     category = source["category"]
     label = TOPICS[category][0]
     topic = source["title"].strip(" #!.?")[:54]
-    theme = "update" if category == "game" and "업데이트" in topic else (
-        "illusion" if category == "trend" and "착시" in topic else category
-    )
+    theme = story_theme(category, topic)
+    if plan:
+        return planned_short(source, plan, theme)
     hook, before, after, payoff = STORIES[theme]
     title = f"{hook[0]} · {topic}"
     ref = f"https://youtu.be/{source['videoId']}"
@@ -256,11 +381,9 @@ class ShortsAutomation:
             "enabled": False, "times": ["12:00", "19:00"], "madeForKids": None, "channelId": None,
         })
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="flowdesk-trends")
-        self.cache = {}
         self.busy = False
         self.message = ""
         self.error = ""
-        self.results = []
         self.next_check = None
 
     def channel(self):
@@ -270,13 +393,32 @@ class ShortsAutomation:
         channel = self.channel()
         return self.config["enabled"] and channel and channel["id"] == self.config["channelId"]
 
+    def studies(self, channel_id):
+        saved = self.workspace.state.get("shortsResearch", {})
+        return saved.get("groups", {}) if channel_id and saved.get("channelId") == channel_id else {}
+
+    def plan_for_remake(self, video):
+        if plan := video.get("productionPlan"):
+            return plan
+        source = video.get("shortSource")
+        channel = self.channel()
+        if source and channel:
+            study = self.studies(channel["id"]).get(source["category"])
+            if study and self.now() - datetime.fromisoformat(study["checkedAt"]) < CACHE_AGE:
+                return production_plan(source, study["profile"])
+        return None
+
     def snapshot(self):
         now = self.now()
         today = now.date().isoformat()
         videos = self.workspace.state["videos"]
         slots = [video for video in videos if video.get("shortDay") == today and video.get("uploadChannel") == self.config["channelId"]]
+        channel = self.channel()
+        reports = {name: study["profile"] for name, study in self.studies(channel and channel["id"]).items()
+                   if now - datetime.fromisoformat(study["checkedAt"]) < timedelta(days=7)}
         return {
-            **self.config, "busy": self.busy, "message": self.message, "error": self.error, "candidates": self.results[:6],
+            **self.config, "busy": self.busy, "message": self.message, "error": self.error, "reports": reports,
+            "candidates": [{**s, "category": name} for name, group in reports.items() for s in group["examples"][:2]],
             "scheduledToday": sum(video["status"] == "scheduled" for video in slots),
             "pendingToday": sum(video["status"] in {"draft", "rendering", "ready", "uploading"}
                                 and video.get("publishAt") and datetime.fromisoformat(video["publishAt"]) > now for video in slots),
@@ -333,7 +475,7 @@ class ShortsAutomation:
             return "기존 쇼츠 작업을 처리하고 있습니다."
         self.busy = True
         self.error = ""
-        self.message = "최근 YouTube 소재를 확인하고 있습니다."
+        self.message = "최근 7일의 인기 쇼츠를 확인하고 있습니다."
         self.worker.submit(self.run, action, category, count, channel["id"])
         return self.message
 
@@ -358,21 +500,43 @@ class ShortsAutomation:
                     if not slots:
                         self.message = "준비할 수 있는 공개 시간이 없거나 이미 예약 작업이 있습니다."
                         return
-            cache_key = (channel_id, category)
-            cached = self.cache.get(cache_key)
-            if cached and now - cached[0] < CACHE_AGE:
-                found = cached[1]
-            else:
-                found = discover(ws.youtube.credentials_for(channel_id), now, category)
-                self.cache[cache_key] = (now, found)
+            categories = [category] if category else list(TOPICS)
+            with ws.lock:
+                previous = self.studies(channel_id)
+                cached = {name: previous[name] for name in categories if name in previous and
+                          timedelta(0) <= now - datetime.fromisoformat(previous[name]["checkedAt"]) < CACHE_AGE}
+            missing = [name for name in categories if name not in cached]
+            fresh = discover(ws.youtube.credentials_for(channel_id), now, missing) if missing else []
+            studies = {}
+            found = []
+            repeated = {}
+            for name in categories:
+                if name in cached:
+                    checked = cached[name]["checkedAt"]
+                    items = [item for item in cached[name]["items"] if in_window(item, now)]
+                else:
+                    checked = now.isoformat()
+                    items = [item for item in fresh if item["category"] == name and in_window(item, now)]
+                    observe_covers(items)
+                studies[name] = {"checkedAt": checked, "items": items, "profile": profile(items, checked)}
+                repeated[name] = {row["term"] for row in studies[name]["profile"]["terms"]}
+                found.extend(items)
+
+            def priority(item):
+                terms = item.get("terms") or subject_terms(item["title"])
+                return (item["views"] >= MIN_VIEWS, not repeated[item["category"]].isdisjoint(terms), item["score"])
+
+            found.sort(key=priority, reverse=True)
             with ws.lock:
                 channel = self.channel()
                 if not channel or channel["id"] != channel_id:
                     self.message = "연결된 채널이 바뀌어 작업을 중지했습니다."
                     return
-                self.results = found[:6]
+                ws.state["shortsResearch"] = {"channelId": channel_id, "groups": {**self.studies(channel_id), **studies}}
+                ws.save()
                 if action == "scan":
-                    self.message = f"필터를 통과한 소재 {len(found)}개를 찾았습니다."
+                    high = sum(study["profile"]["popularCount"] for study in studies.values())
+                    self.message = f"최근 7일 쇼츠 후보 {len(found)}편 중 조회수 1만 회 이상 {high}편을 확인했습니다."
                     return
                 if slots:
                     if not self.active() or self.config["channelId"] != channel_id:
@@ -382,11 +546,12 @@ class ShortsAutomation:
                     count = len(slots)
                 picks = pick_sources(found, ws.state["videos"], count)
                 if not picks:
-                    self.message = "조건을 통과한 새 소재가 없어 다음 검색에서 다시 확인합니다."
+                    self.message = "조건에 맞는 중복 없는 새 소재가 확보되면 제작합니다."
                     return
                 render_ids = []
                 for index, source in enumerate(picks):
-                    video = ws.add_video(make_short(source))
+                    plan = production_plan(source, studies[source["category"]]["profile"])
+                    video = ws.add_video(make_short(source, plan))
                     if slots:
                         slot, stamp = slots[index]
                         video.update(shortDay=stamp.date().isoformat(), shortSlot=slot, autoUpload=True,

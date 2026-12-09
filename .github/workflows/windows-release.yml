@@ -27,6 +27,7 @@ jobs:
       - run: ./build/backend/python/python.exe -m unittest discover -s tests
       - run: npm run pack:win
       - run: python packaging/verify_release.py
+      - run: ./build/backend/python/python.exe packaging/render_trend_preview.py
       - run: ./packaging/smoke_windows.ps1
         shell: pwsh
       - uses: actions/upload-artifact@v7
@@ -36,6 +37,7 @@ jobs:
             dist/FlowDesk-Setup-*-x64.exe
             dist/FlowDesk-Setup-*-x64.exe.blockmap
             dist/latest.yml
+            dist/FlowDesk-Shorts-Preview.mp4
           if-no-files-found: error
 
   publish:

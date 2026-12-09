@@ -5,20 +5,48 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+from PIL import Image
+
 from app import SEOUL, Workspace
 from shorts import blocked, discover, make_short, parse_command, pick_sources, upcoming
+from shorts_research import cover_palette, marked_short, production_plan, profile, top_sample
 
 NOW = datetime(2026, 12, 9, 10, 0, tzinfo=SEOUL)
 CHANNEL = {"id": "UC" + "s" * 22, "title": "쇼츠 시험 채널", "handle": "@flowtest"}
 GAME = {"videoId": "g" * 11, "category": "game", "title": "협동 게임 업데이트 탐험",
-        "channel": "게임 자료실", "views": 8300, "publishedAt": NOW.isoformat(), "score": 500}
+        "channel": "게임 자료실", "views": 83000, "duration": 23, "publishedAt": NOW.isoformat(), "score": 500}
 MEME = {"videoId": "m" * 11, "category": "meme", "title": "요즘 밈 리믹스 챌린지",
-        "channel": "밈 편집실", "views": 6800, "publishedAt": NOW.isoformat(), "score": 410}
+        "channel": "밈 편집실", "views": 68000, "duration": 19, "publishedAt": NOW.isoformat(), "score": 410}
 TREND = {"videoId": "t" * 11, "category": "trend", "title": "착시 챌린지 모아보기",
-         "channel": "편집 채널", "views": 5400, "publishedAt": NOW.isoformat(), "score": 330}
+         "channel": "편집 채널", "views": 54000, "duration": 34, "publishedAt": NOW.isoformat(), "score": 330}
 
 
 class SearchTests(unittest.TestCase):
+    def test_paged_search_deduplicates_and_batches_video_details(self):
+        ids = [f"v{i:010d}" for i in range(83)]
+        batches = []
+        queries = []
+
+        def lookup(resource, params, token):
+            if resource == "videos":
+                batches.append(params["id"].split(","))
+                return {"items": []}
+            queries.append(params)
+            second = "pageToken" in params
+            return {"items": [{"id": {"videoId": i}, "snippet": {"title": "게임 쇼츠"}} for i in
+                              (ids[49:] if second else ids[:50])], "nextPageToken": "next"}
+
+        with patch("shorts.access_token", return_value="test"), patch("shorts.api_get", side_effect=lookup):
+            self.assertEqual(discover({}, NOW, "game"), [])
+        self.assertEqual(len(queries), 2)
+        self.assertIsNone(queries[0].get("pageToken"))
+        self.assertEqual(queries[1]["pageToken"], "next")
+        self.assertEqual([len(batch) for batch in batches], [50, 33])
+        self.assertEqual(batches[0] + batches[1], ids)
+        self.assertFalse(marked_short({"title": "짧은 게임 스킵 #shortstop"}, ids[0]))
+        self.assertTrue(marked_short({"title": "게임 #쇼츠!"}, ids[0]))
+        self.assertTrue(marked_short({"tags": ["YouTubeShorts"]}, ids[0]))
+
     def test_provider_is_scoped_before_fetch_and_filtered_again_after_fetch(self):
         queries = []
         detailed_ids = []
@@ -33,7 +61,7 @@ class SearchTests(unittest.TestCase):
 
         def detail(video_id, title, category, description="", duration="PT56S", published=NOW):
             return {"id": video_id, "snippet": {"title": title, "categoryId": category, "description": description,
-                     "channelTitle": "자료", "publishedAt": published.isoformat()}, "statistics": {"viewCount": "3400"},
+                     "tags": ["Shorts"], "channelTitle": "자료", "publishedAt": published.isoformat()}, "statistics": {"viewCount": "3400"},
                     "contentDetails": {"duration": duration}}
 
         def lookup(resource, params, token):
@@ -88,6 +116,46 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(list(upcoming(near_midnight, ["12:00", "19:00"], today=True)), [])
 
 
+class PatternTests(unittest.TestCase):
+    def test_independent_channels_drive_the_opening_length_palette_and_subject(self):
+        rows = [dict(GAME, videoId=f"v{i:010d}", channel=f"채널{i}", title="별사탕 게임 어느 쪽이 먼저일까?",
+                     duration=t, palette="cool") for i, t in enumerate([15, 16, 17])]
+        rows += [dict(rows[0], videoId="l" * 11, views=9999, duration=170),
+                 dict(rows[0], videoId="d" * 11), dict(rows[0], videoId="e" * 11)]
+        self.assertEqual(len(top_sample(rows)), 4)
+        report = profile(rows, NOW.isoformat())
+        self.assertEqual((report["popularCount"], report["sampleSize"], report["channelCount"]), (5, 4, 3))
+        self.assertEqual(report["style"], "question")
+        self.assertEqual(report["palette"], "cool")
+        self.assertIn("별사탕", [term["term"] for term in report["terms"]])
+        short = make_short(rows[0], production_plan(rows[0], report))
+        comparisons = [dict(r, title="별사탕 패치 전후 비교", duration=45, palette="warm") for r in rows]
+        other = make_short(rows[0], production_plan(rows[0], profile(comparisons, NOW.isoformat())))
+        self.assertEqual(short["productionPlan"]["style"], "question")
+        self.assertEqual(other["productionPlan"]["style"], "comparison")
+        self.assertNotEqual(short["scenes"][0]["text"], other["scenes"][0]["text"])
+        self.assertLess(len(short["scenes"]), len(other["scenes"]))
+        self.assertNotEqual(short["productionPlan"]["palette"], other["productionPlan"]["palette"])
+
+    def test_sparse_observations_and_failed_covers_do_not_imply_a_common_pattern(self):
+        item = dict(GAME, title="누가 먼저일까?", palette="warm")
+        report = profile([item, dict(item, videoId="x" * 11)], NOW.isoformat())
+        self.assertIsNone(report["style"])
+        self.assertIsNone(report["palette"])
+        plan = production_plan(item, report)
+        self.assertFalse(plan["commonStyle"])
+        self.assertIsNone(plan["medianSeconds"])
+        self.assertEqual(plan["targetSeconds"], 25)
+        for rgb, expected in [((180, 30, 25), "warm"), ((30, 80, 160), "cool"), ((140, 140, 140), "neutral")]:
+            self.assertEqual(cover_palette(Image.new("RGB", (40, 30), rgb)), expected)
+
+    def test_daily_slots_prefer_popular_sources_and_can_use_a_fresh_one_afterwards(self):
+        fresh = dict(MEME, views=9000)
+        self.assertEqual(pick_sources([fresh, GAME, TREND], [], 2), [GAME, TREND])
+        self.assertEqual(pick_sources([fresh, GAME], [{"shortSource": GAME}], 1), [fresh])
+        self.assertEqual(profile([fresh], NOW.isoformat())["sampleSize"], 0)
+
+
 class ShortsSchedulerTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -104,6 +172,31 @@ class ShortsSchedulerTests(unittest.TestCase):
 
     def configure(self, times=("12:00", "19:00")):
         self.shorts.configure({"enabled": True, "times": list(times), "madeForKids": False, "channelId": CHANNEL["id"]})
+
+    def test_scan_survives_restart_and_supplies_manual_production_without_a_second_search(self):
+        rows = [dict(GAME, videoId=f"s{i:010d}", title=f"별사탕 퀴즈 {i}번 맞힐 수 있을까?",
+                     channel=f"자료실{i}", duration=17) for i in range(3)]
+        with patch("shorts.discover", return_value=rows):
+            self.shorts.run("scan", None, 0, CHANNEL["id"])
+        state = json.loads(self.workspace.snapshot())
+        self.assertNotIn("shortsResearch", state)
+        self.assertEqual(state["shorts"]["reports"]["game"]["style"], "question")
+        reopened = Workspace(self.workspace.data_dir)
+        self.addCleanup(reopened.shorts.worker.shutdown)
+        self.addCleanup(reopened.workers.shutdown)
+        reopened.shorts.now = lambda: NOW + timedelta(minutes=10)
+        with patch("shorts.discover") as network, patch("app.render_video") as render, patch("app.start_upload") as upload:
+            reopened.shorts.run("make", "game", 1, CHANNEL["id"])
+            reopened.workers.shutdown()
+        network.assert_not_called()
+        upload.assert_not_called()
+        plan = render.call_args.args[0]["productionPlan"]
+        self.assertEqual((plan["style"], plan["targetSeconds"]), ("question", 17))
+        reopened.shorts.now = lambda: NOW + timedelta(hours=5)
+        with patch("shorts.discover", return_value=[]) as network:
+            reopened.shorts.run("scan", "game", 0, CHANNEL["id"])
+        network.assert_called_once()
+        self.assertEqual(reopened.shorts.snapshot()["reports"]["game"]["sampleSize"], 0)
 
     def test_two_slots_publish_and_cannot_duplicate_after_restart_or_time_change(self):
         self.configure()

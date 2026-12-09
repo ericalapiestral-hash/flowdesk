@@ -15,6 +15,11 @@ PALETTES = {
     "trend": ("트렌드", "#081e23", "#174447", "#88f5ce", "#a5b9fb"),
     "studio": ("쇼츠", "#101425", "#35314f", "#ffe29b", "#baaaff"),
 }
+STUDY_COLORS = {
+    "warm": ("#23151d", "#563047", "#ffd085", "#ff9a99"),
+    "cool": ("#0c1827", "#213e57", "#83f2db", "#a3bfff"),
+    "neutral": ("#18191d", "#383b43", "#f5f1dd", "#b7bbc9"),
+}
 
 
 def wrapped(text, face, width):
@@ -125,14 +130,64 @@ def meme_art(draw, visual, colors, font):
     draw.text((235, 906), "07:00" if morning else "23:55", font=font(74, True), fill=sky)
 
 
-def route(draw, category, visual, colors, font):
+def reaction_art(draw, visual, colors):
+    _, ink, surface, accent, second = colors
+    for i, x in enumerate((340, 666)):
+        changed = i == 1 and visual in {"after", "result"}
+        shade = accent if changed and visual == "result" else second
+        draw.ellipse((x - 141, 729, x + 141, 1011), fill=surface, outline=shade, width=6)
+        for side in (-1, 1):
+            eye = x + side * 43
+            draw.ellipse((eye - 15, 853, eye + 15, 879), fill=shade)
+            draw.ellipse((eye - 7, 855, eye + 5, 872), fill=ink)
+            lift = 29 if changed and side == -1 else 0
+            draw.line((eye - 20, 838 - lift, eye + 18, 834 - lift), fill=shade, width=8)
+        draw.arc((x - 39, 873, x + 39, 927), 12, 168, fill=shade, width=7)
+        if changed and visual == "result":
+            draw.ellipse((x - 84, 782, x - 5, 832), outline=accent, width=4)
+
+
+def route(draw, category, visual, colors, font, theme):
     _, ink, surface, accent, second = colors
     x0, y0, x1, y1 = 84, 637, 918, 1156
     draw.rounded_rectangle((x0, y0, x1, y1), radius=52, fill=ink, outline=surface, width=5)
     for x in range(x0 + 34, x1 - 17, 55):
         for y in range(y0 + 34, y1 - 16, 55):
             draw.ellipse((x, y, x + 4, y + 4), fill=surface)
-    if category == "meme":
+    if theme == "dance":
+        for i, x in enumerate((322, 688)):
+            selected = i == int(visual in {"after", "result"})
+            shade = accent if selected else second
+            draw.ellipse((x - 40, 737, x + 40, 817), fill=shade)
+            draw.line((x, 830, x, 937), fill=shade, width=22)
+            draw.line((x - 76, 925, x, 847, x + 83, 762 if selected else 924), fill=shade, width=16)
+            draw.line((x - 56, 1015, x, 929, x + 70, 1015), fill=shade, width=18)
+            draw.text((x, 1063), "첫 박" if i == 0 else "둘째 박", font=font(42, True), fill=shade, anchor="mm")
+    elif theme == "build":
+        changed = visual in {"after", "result"}
+        blocks = [(294, 909), (441, 909), (441, 762) if changed else (588, 909)]
+        for i, (x, y) in enumerate(blocks):
+            color = accent if i == 2 else second
+            draw.rounded_rectangle((x, y, x + 139, y + 139), radius=12, fill=surface, outline=color, width=7)
+            draw.line((x + 22, y + 18, x + 118, y + 18), fill=color, width=3)
+    elif theme == "chat":
+        draw.rounded_rectangle((163, 741, 626, 875), radius=50, fill=second)
+        draw.text((219, 760), "뭐 해?", font=font(62, True), fill=ink)
+        draw.rounded_rectangle((402, 931, 833, 1063), radius=50, fill=accent)
+        draw.text((462, 951), "일해?" if visual in {"after", "result"} else "일해", font=font(62, True), fill=ink)
+    elif theme == "reaction":
+        reaction_art(draw, visual, colors)
+    elif theme == "wordgame":
+        words = ("사과", "나무", "그늘")
+        active = {"after": 1, "result": 2}.get(visual, 0)
+        for i, (x, word) in enumerate(zip((230, 500, 770), words)):
+            shade = accent if i == active else second
+            draw.rounded_rectangle((x - 103, 799, x + 103, 973), radius=38, fill=surface, outline=shade, width=5)
+            display = word if i <= active else "?"
+            draw.text((x, 881), display, font=font(65, True), fill=shade, anchor="mm")
+            if i < 2:
+                draw.line((x + 110, 885, x + 158, 885), fill=second, width=6)
+    elif category == "meme":
         meme_art(draw, visual, colors, font)
     elif category == "game":
         game_art(draw, visual, colors, font)
@@ -149,19 +204,21 @@ def route(draw, category, visual, colors, font):
         draw.line((509, 855, 535, 875, 509, 895), fill=accent, width=8)
 
 
-def artwork(video, scene, index, count, font):
-    source = video.get("shortSource") or {}
-    category = source.get("category", "studio")
-    colors = PALETTES.get(category, PALETTES["studio"])
-    label, ink, surface, accent, second = colors
+def illustration(category, visual, colors, font, theme):
+    _, ink, surface, accent, _ = colors
     base = ImageOps.colorize(Image.linear_gradient("L").resize((WIDTH, HEIGHT)), ink, surface)
     draw = ImageDraw.Draw(base)
     for x in range(24, WIDTH * 2, 105):
         draw.line((x, 0, x - HEIGHT // 3, HEIGHT), fill=ink, width=1)
     draw.rounded_rectangle((36, 154, 48, 670), radius=6, fill=accent)
     draw.arc((703, -167, 1237, 367), 0, 330, fill=surface, width=2)
-    route(draw, category, scene.get("visual", ("before" if index % 2 == 0 else "after")), colors, font)
+    route(draw, category, visual, colors, font, theme)
+    return base
 
+
+def captions(video, scene, index, count, font, colors):
+    source = video.get("shortSource") or {}
+    label, ink, surface, accent, second = colors
     overlay = Image.new("RGBA", (WIDTH, HEIGHT))
     text = ImageDraw.Draw(overlay)
     pill(text, (79, 177), label, font, ink, accent)
@@ -183,7 +240,7 @@ def artwork(video, scene, index, count, font):
         text.rounded_rectangle((85, 1621, 85 + 750 * (index + 1) / count, 1628), radius=3, fill=accent)
     if source and index == count - 1:
         fitted(text, (85, 1662), f"참고 · {source['channel']}", font, second, 760, 29, 1, minimum=25)
-    return base, overlay
+    return overlay
 
 
 def invoke(ffmpeg, directory, *args):
@@ -214,26 +271,52 @@ def render_short(video, destination, ffmpeg, font):
         durations = [max(2.5, len(clip) / rate + 0.30) for clip in clips]
     else:
         durations = [max(2.5, min(11, len(scene["text"]) / 8.8 + 0.55)) for scene in scenes]
+    plan = video.get("productionPlan")
+    if plan:
+        seconds = plan["targetSeconds"]
+        if voiced:
+            # Speech stays intact. A tighter edit shortens the pauses between cuts.
+            spoken = [len(clip) / rate for clip in clips]
+        else:
+            spoken = [max(1.4, len(scene["text"]) / 9.5) for scene in scenes]
+        gap = max(0.16, min(1.1, (seconds - sum(spoken)) / len(scenes)))
+        durations = [max(1.6, length + gap) for length in spoken]
     frames = [math.ceil(duration * FPS) for duration in durations]
+    source = video.get("shortSource") or {}
+    category = source.get("category", "studio")
+    colors = PALETTES.get(category, PALETTES["studio"])
+    if plan and (palette := STUDY_COLORS.get(plan.get("palette"))):
+        colors = (colors[0], *palette)
+    theme = video.get("storyTheme")
     with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
         temp = Path(directory)
         playlist = []
         for index, (scene, count) in enumerate(zip(scenes, frames)):
-            art, caption = artwork(video, scene, index, len(scenes), font)
+            visual = scene.get("visual", ("before" if index % 2 == 0 else "after"))
+            art = illustration(category, visual, colors, font, theme)
+            caption = captions(video, scene, index, len(scenes), font, colors)
             art.save(temp / "art.png", compress_level=2)
             caption.save(temp / "caption.png", compress_level=2)
             clip = f"cut-{index}.mp4"
             # Move the illustration while the text layer stays sharp and inside the mobile safe area.
             scale = f"1.01+0.055*(1-exp(-on/12))+0.035*on/{max(1, count-1)}"
-            zoom = (f"[0:v]zoompan=z='{scale}':x='iw/2-iw/zoom/2':"
-                    f"y='ih/2-ih/zoom/2':d={count}:s={WIDTH}x{HEIGHT}:fps={FPS}[art];"
-                    "[art][1:v]overlay=eof_action=repeat,format=yuv420p[out]")
-            invoke(ffmpeg, temp, "-i", "art.png", "-i", "caption.png", "-filter_complex_threads", "2",
-                   "-filter_complex", zoom, "-map", "[out]", "-frames:v", str(count), "-an",
+            motion = (f"zoompan=z='{scale}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':"
+                      f"d={count}:s={WIDTH}x{HEIGHT}:fps={FPS}")
+            inputs = ["-i", "art.png", "-i", "caption.png"]
+            animation = f"[0:v]{motion}[art];"
+            if plan and visual in {"after", "result"}:
+                illustration(category, "before", colors, font, theme).save(temp / "before.png", compress_level=2)
+                inputs += ["-i", "before.png"]
+                transition = "wipeleft" if plan["style"] == "comparison" else "fade"
+                offset = min(0.95, count / FPS * 0.24)
+                animation = (f"[2:v]{motion}[before];[0:v]{motion}[after];"
+                             f"[before][after]xfade=transition={transition}:duration=0.25:offset={offset:.3f}[art];")
+            animation += "[art][1:v]overlay=eof_action=repeat,format=yuv420p[out]"
+            invoke(ffmpeg, temp, *inputs, "-filter_complex_threads", "2",
+                   "-filter_complex", animation, "-map", "[out]", "-frames:v", str(count), "-an",
                    "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "20", clip)
             playlist.append(f"file '{clip}'")
         (temp / "cuts.txt").write_text("\n".join(playlist) + "\n", encoding="ascii")
-        source = video.get("shortSource") or {}
         music_bed(temp / "music.wav", frames, FPS, source.get("category"))
         tracks = ["-i", "music.wav"]
         if voiced:

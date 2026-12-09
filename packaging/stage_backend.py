@@ -144,7 +144,7 @@ def stage(cache):
         stage_narration(cache, tools / "voice")
         shutil.copy2(ROOT / "packaging" / "THIRD-PARTY.txt", tools)
         for file in ("app.py", "trading.py", "studio.py", "studio_motion.py", "studio_sound.py",
-                     "kis.py", "youtube.py", "secrets_store.py", "shorts.py"):
+                     "kis.py", "youtube.py", "secrets_store.py", "shorts.py", "shorts_research.py"):
             shutil.copy2(ROOT / file, app)
         shutil.copytree(ROOT / "web", app / "web")
         if DEST.exists():

@@ -141,7 +141,7 @@ class Workspace:
 
     def snapshot(self):
         with self.lock:
-            data = {k: v for k, v in self.state.items() if k not in {"datasets", "broker"}}
+            data = {k: v for k, v in self.state.items() if k not in {"datasets", "broker", "shortsResearch"}}
             data["datasets"] = [
                 {"symbol": symbol, "count": len(rows), "lastClose": rows[-1]["date"]}
                 for symbol, rows in self.state["datasets"].items()
@@ -319,6 +319,7 @@ class Workspace:
             self.youtube.disconnect()
             self.state["settings"]["autoUpload"] = False
             self.state["settings"].pop("autoUploadChannel", None)
+            self.state.pop("shortsResearch", None)
             self.shorts.pause()
 
     def schedule(self):
@@ -360,11 +361,12 @@ class Workspace:
             video = self.find_video(video_id)
             remake = video.get("remake")
             render_input = dict(video)
+            plan = self.shorts.plan_for_remake(video) if remake else None
         destination = self.media_dir / f"{video_id}.mp4"
         changes = {}
         try:
             if remake and video.get("shortSource"):
-                changes = make_short(video["shortSource"])
+                changes = make_short(video["shortSource"], plan)
                 render_input.update(changes)
             info = render_video(render_input, destination)
         except Exception as exc:

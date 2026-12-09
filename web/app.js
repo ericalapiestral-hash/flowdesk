@@ -280,25 +280,40 @@ function channelPanel() {
     ${error ? `<p class="form-error">${escapeText(error)}</p>` : ""}`;
 }
 
+function trendReport(category, group) {
+  const checked = new Date(group.checkedAt);
+  const common = group.terms.map(({term}) => escapeText(term)).join(" · ");
+  const examples = group.examples.map((item) => `<li><a class="short-source-link" href="https://www.youtube.com/shorts/${escapeText(item.videoId)}" target="_blank" rel="noopener noreferrer">${escapeText(item.title)}</a>
+    <span>${escapeText(item.channel)} · ${numbers.format(item.views)}회${item.duration ? ` · ${item.duration}초` : ""}</span></li>`).join("");
+  return `<details class="trend-report">
+    <summary><strong>${escapeText(shortTopics[category])}</strong> <span>${group.sampleSize}편 · ${group.channelCount}개 채널</span>
+      ${group.styleLabel ? `<span>${escapeText(group.styleLabel)}</span>` : ""}</summary>
+    <p class="data-description">${shortDate.format(checked)} ${clock.format(checked)} KST 기준 · 검색 조건을 통과한 ${group.candidateCount}편 중 조회수 1만 회 이상 ${group.popularCount}편</p>
+    ${group.sampleSize ? `<p>${group.styleLabel ? `표본 ${group.sampleSize}편 중 ${group.styleCount}편에서 ${escapeText(group.styleLabel)} 제목이 보였습니다.` : "첫 장면은 각 소재의 제목 구성을 참고합니다."}
+      ${group.medianSeconds ? `영상 길이 중앙값은 ${group.medianSeconds}초입니다.` : ""}</p>` : ""}
+    ${common ? `<p>여러 채널에 등장한 소재 · ${common}</p>` : ""}
+    ${group.paletteLabel ? `<p>표지 ${group.coverCount}장 중 다수가 ${escapeText(group.paletteLabel)}을 사용했습니다.</p>` : ""}
+    ${examples ? `<ul class="trend-examples">${examples}</ul>` : ""}
+  </details>`;
+}
+
 function shortsFeedback() {
   const shorts = state.shorts;
+  const reports = Object.entries(shorts.reports || {});
   return `<div class="status-row shorts-count"><span>오늘 공개 예약 <strong>${shorts.scheduledToday}/2편</strong></span>
       ${shorts.pendingToday ? `<span>준비 중 ${shorts.pendingToday}편</span>` : ""}</div>
     ${shorts.message ? `<p class="data-description" role="status">${escapeText(shorts.message)}</p>` : ""}
     ${shorts.error ? `<p class="form-error" role="alert">${escapeText(shorts.error)}</p>` : ""}
-    ${shorts.candidates.length ? `<ul class="activity-list shorts-sources">${shorts.candidates.slice(0, 4).map((item) => `<li>
-      ${pill(shortTopics[item.category], "neutral")}
-      <div><a class="short-source-link" href="https://youtu.be/${escapeText(item.videoId)}" target="_blank" rel="noopener noreferrer">${escapeText(item.title)}</a>
-      <span>${escapeText(item.channel)} · ${numbers.format(item.views)}회</span></div></li>`).join("")}</ul>` : ""}`;
+    ${reports.length ? `<h3 class="trend-heading">최근 인기 쇼츠 분석</h3>${reports.map(([category, group]) => trendReport(category, group)).join("")}` : ""}`;
 }
 
 function shortsPanel() {
   if (!state.shorts) return "";
   const shorts = state.shorts;
   const channel = state.youtubeConnection.channel;
-  const shortcuts = ["트렌드 찾기", "게임 쇼츠 만들기", "밈 쇼츠 만들기", "쇼츠 두 편 만들기", "오늘 두 편 예약", "자동화 일시정지"];
+  const shortcuts = ["인기 쇼츠 분석", "게임 쇼츠 만들기", "밈 쇼츠 만들기", "쇼츠 두 편 만들기", "오늘 두 편 예약", "자동화 일시정지"];
   return `<section class="panel standard-panel shorts-panel">
-    ${panelHead("쇼츠 자동화", "최근 7일 YouTube의 밈·게임·트렌드 소재를 찾습니다. 정치·종교·도박 등은 제외합니다.",
+    ${panelHead("쇼츠 자동화", "최근 7일 밈·게임·트렌드 쇼츠에서 반복되는 소재와 구성을 찾아 제작합니다. 정치·종교·도박 등은 제외합니다.",
       pill(shorts.enabled ? "자동 예약 켜짐" : "자동 예약 꺼짐", shorts.enabled ? "active" : "neutral", shorts.enabled))}
     ${state.localIntegrations && channel ? `<div class="shorts-grid">
       <form class="form shorts-config" data-form="shorts-settings">
@@ -760,8 +775,13 @@ function openVideo(id) {
     ${video.renderInfo ? `<span>1080p · ${video.renderInfo.narration ? "한국어 내레이션" : "배경음"}</span>` : ""}
     ${published ? `<span>공개 요청 ${shortDate.format(published)} ${clock.format(published)} KST</span>` : ""}</div>`;
   const message = video.error ? `<p class="form-error" role="alert">${escapeText(video.error)}</p>` : "";
+  const plan = video.productionPlan;
+  const planning = plan ? `<span class="field-title">이 쇼츠에 반영한 구성</span>
+    <p class="description">${escapeText(plan.styleLabel)} 오프닝 · 목표 ${plan.targetSeconds}초${video.renderInfo ? ` · 완성 ${video.renderInfo.seconds}초` : ""}
+    ${plan.paletteLabel ? ` · ${escapeText(plan.paletteLabel)}` : ""}<br>
+    ${plan.commonStyle ? `${plan.channels}개 채널, ${plan.sampleSize}편에서 반복된 제목 구성을 적용했습니다.` : "선택한 소재의 제목을 바탕으로 첫 장면을 구성했습니다."}</p>` : "";
   const scenes = video.scenes.map((scene) => `<li><strong>${escapeText(scene.label)}</strong>${escapeText(scene.text)}</li>`).join("");
-  openDialog(escapeText(video.title), formats[video.format], `${status}${message}${media}
+  openDialog(escapeText(video.title), formats[video.format], `${status}${message}${media}${planning}
     <span class="field-title">장면별 대본</span><ul class="script-list">${scenes}</ul>
     <span class="field-title">영상 설명</span><p class="description">${escapeText(video.description)}</p>
     ${video.shortSource ? `<a class="text-link" href="https://youtu.be/${escapeText(video.shortSource.videoId)}" target="_blank" rel="noopener noreferrer">참고 영상 ${icon("arrow-right-up-line")}</a>` : ""}
